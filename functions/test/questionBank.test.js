@@ -4,9 +4,9 @@ import express from 'express'
 import { BUNDLED_QUESTIONS, groupQuestionBank, questionId } from '../assistant/questionBank.js'
 import { registerQuestionBankRoutes } from '../questionBankRoutes.js'
 
-test('bundled bank: 44 rows numbered 1..44, every row has topic, report and question', () => {
-  assert.equal(BUNDLED_QUESTIONS.length, 44)
-  assert.deepEqual(BUNDLED_QUESTIONS.map((r) => r.no), Array.from({ length: 44 }, (_, i) => i + 1))
+test('bundled bank: 70 rows numbered 1..70, every row has topic, report and question', () => {
+  assert.equal(BUNDLED_QUESTIONS.length, 70)
+  assert.deepEqual(BUNDLED_QUESTIONS.map((r) => r.no), Array.from({ length: 70 }, (_, i) => i + 1))
   for (const r of BUNDLED_QUESTIONS) for (const k of ['topic', 'report', 'question']) assert.ok(r[k]?.trim(), `row ${r.no} has no ${k}`)
   assert.equal(questionId(7), 'q07')
 })
@@ -14,16 +14,28 @@ test('bundled bank: 44 rows numbered 1..44, every row has topic, report and ques
 test('groupQuestionBank: six topics in table order, reports and questions under them', () => {
   const topics = groupQuestionBank(BUNDLED_QUESTIONS)
   assert.deepEqual(topics.map((t) => t.topic), ['Index movement – NIFTY and BANK NIFTY', 'Sudden movement detection', 'Market reversal detection', 'Individual F&O stock movement', 'Expiry and rollover movement', 'Option Chain'])
-  assert.equal(topics.flatMap((t) => t.reports.flatMap((r) => r.questions)).length, 44)
+  assert.equal(topics.flatMap((t) => t.reports.flatMap((r) => r.questions)).length, 70)
   const stocks = topics[3].reports.find((r) => r.report === 'F&O – UDiFF Common Bhavcopy Final')
   assert.deepEqual(stocks.questions.map((q) => q.no), [21, 22, 23, 24]) // four questions share one report
   const reversal = topics[2].reports.find((r) => r.report === 'F&O – FII Derivatives Statistics')
   assert.deepEqual(reversal.questions.map((q) => q.no), [15, 16])
   const oc = topics[5]
   assert.deepEqual(oc.reports.map((r) => r.report), ['Option Chain'])
-  assert.equal(oc.reports[0].questions.length, 10)
+  assert.equal(oc.reports[0].questions.length, 36)
   assert.equal(oc.reports[0].questions[0].signal, 'Call writing or unwinding')
+  // The 10 numbered signals plus the six prompt groups of the sheet, in sheet order, every question under a group.
+  const counts = new Map()
+  for (const q of oc.reports[0].questions) counts.set(q.group, (counts.get(q.group) ?? 0) + 1)
+  assert.deepEqual([...counts], [['Signals to watch', 10], ['Overall Interpretation', 4], ['Support & Resistance', 4], ['OI Analysis', 4], ['Greeks Analysis', 3], ['Trade Recommendation', 7], ['Market Prediction', 4]])
+  assert.equal(oc.reports[0].questions.at(-1).text, 'Provide important price levels to monitor.')
+  assert.equal(oc.reports[0].questions.at(-1).signal, undefined)
+  assert.ok(topics.slice(0, 5).every((t) => t.reports.every((r) => r.questions.every((q) => q.group === undefined)))) // report questions have no groups
   assert.equal(topics[0].reports[0].questions[0].signal, undefined)
+})
+
+test('groupQuestionBank: a row\'s optional `group` is copied (trimmed); blank groups are ignored', () => {
+  const rows = [{ no: 1, topic: 'T', report: 'R', question: 'a', group: ' G ' }, { no: 2, topic: 'T', report: 'R', question: 'b', group: '  ' }, { no: 3, topic: 'T', report: 'R', question: 'c' }]
+  assert.deepEqual(groupQuestionBank(rows)[0].reports[0].questions.map((q) => q.group), ['G', undefined, undefined])
 })
 
 test('groupQuestionBank: order comes from `no`, malformed rows are skipped', () => {

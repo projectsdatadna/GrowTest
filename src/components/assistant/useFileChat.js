@@ -80,8 +80,10 @@ export default function useFileChat() {
         const notes = [
           basisNote(result.optionChain, result.files.length),
           ...result.newlyAttached.filter((f) => f.auto).map((f) => `${f.role ? `Added the ${f.role} version` : 'Added by date'}: ${f.title}${f.reportDate ? ` (${f.reportDate})` : ''}`),
-          ...(result.dropped.length ? [`Left out because of the size limit: ${result.dropped.map((f) => f.title).join(', ')}`] : []),
-          ...(result.truncated?.length ? [`Only the first part was read (too long): ${result.truncated.map((f) => f.title).join(', ')}`] : []),
+          ...(result.dropped.length ? [`Left out - a question can carry about 20 MB of PDFs: ${result.dropped.map((f) => f.title).join(', ')}`] : []),
+          ...(result.truncated?.length ? [`Only part of ${result.truncated.length > 1 ? 'these files was' : 'this file was'} read (too long for one question): ${result.truncated.map((f) => `${f.title} (${f.coverage == null ? 'the first part' : `about ${Math.max(1, Math.round(f.coverage * 100))}%`})`).join(', ')}`] : []),
+          ...(result.unreadable?.length ? [`Could not be read: ${result.unreadable.map((f) => `${f.title} (${f.reason})`).join('; ')}`] : []),
+          ...(result.answerCutOff ? ['The answer hit the length limit - ask to continue, or ask for fewer points at a time'] : []),
         ].filter(Boolean)
         setMessages((m) => [...m, { role: 'assistant', content: result.answer, notes }])
         setConversationFiles(result.files)

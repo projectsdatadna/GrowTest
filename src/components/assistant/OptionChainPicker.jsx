@@ -10,7 +10,7 @@ import { getQuestionBank, getUnderlyingSymbols, getOptionChainSymbols, getOption
 import Spinner from '../Spinner'
 import { PickerShell, Field, fieldClass, LoadState, QuestionList } from './pickerParts'
 import SymbolSelect from './SymbolSelect'
-import { findReports, optionChainProblem, pickedContext, dateLabel, COMPARE_OPTIONS, NO_COMPARISON, OPTION_CHAIN_TOPIC, WORD_LIMIT_RANGE } from './questionBank'
+import { findReports, groupQuestions, joinGroup, optionChainProblem, pickedContext, dateLabel, COMPARE_OPTIONS, NO_COMPARISON, OPTION_CHAIN_TOPIC, WORD_LIMIT_RANGE } from './questionBank'
 
 /** current = the context already on the chat ({ optionChain, wordLimit }), used to pre-fill the fields. */
 export default function OptionChainPicker({ current, onPick, onClose }) {
@@ -63,6 +63,7 @@ export default function OptionChainPicker({ current, onPick, onClose }) {
   }, [source, symbol, date])
 
   const questions = useMemo(() => findReports(topics, OPTION_CHAIN_TOPIC).flatMap((r) => r.questions), [topics])
+  const groups = useMemo(() => groupQuestions(questions), [questions])
 
   const chooseSource = (value) => {
     setSource(value)
@@ -74,13 +75,16 @@ export default function OptionChainPicker({ current, onPick, onClose }) {
     setProblem('')
   }
 
-  const pick = (question) => {
+  // One question, or a whole group as one bulleted message (the same data and word-limit checks apply).
+  const pickText = (text) => {
     const fields = { source, symbol, expiryDate, date, time, compareWith, wordLimit }
     const why = optionChainProblem(fields)
     if (why) return setProblem(why)
-    onPick(question.text, pickedContext({ topic: OPTION_CHAIN_TOPIC, ...fields }), [])
+    onPick(text, pickedContext({ topic: OPTION_CHAIN_TOPIC, ...fields }), [])
     onClose()
   }
+  const pick = (question) => pickText(question.text)
+  const pickGroup = (group, list) => pickText(joinGroup(group, list))
 
   const suggestions = source === 'saved' ? saved?.symbols ?? null : liveSymbols
   const noSnapshots = source === 'saved' && slots && slots.length === 0 && !slotError
@@ -146,7 +150,7 @@ export default function OptionChainPicker({ current, onPick, onClose }) {
         </Field>
       </div>
 
-      <QuestionList questions={topics ? questions : null} onPick={pick} emptyText="Loading the questions…" problem={problem} />
+      <QuestionList questions={topics ? questions : null} groups={groups} onPick={pick} onPickGroup={pickGroup} emptyText="Loading the questions…" problem={problem} />
     </PickerShell>
   )
 }

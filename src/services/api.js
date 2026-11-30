@@ -717,23 +717,99 @@ export default apiClient
 /** The message to show for a failed request: the server's own error text if it sent one. */
 export const errorText = (error) => error?.response?.data?.error || error?.message || 'Something went wrong'
 
-export const MAX_UPLOAD_BYTES = 9 * 1024 * 1024
 // Same list as FILE_TYPES in functions/ingest/uploadRequest.js: PDF, every Excel format, CSV and JSON.
 export const SPREADSHEET_EXTENSIONS = ['xlsx', 'xlsm', 'xltx', 'xltm', 'xls', 'xlt', 'xlsb', 'ods', 'csv']
 export const UPLOAD_EXTENSIONS = ['pdf', ...SPREADSHEET_EXTENSIONS, 'json']
 export const UPLOAD_ACCEPT = UPLOAD_EXTENSIONS.map((e) => `.${e}`).join(',') // the file picker's accept=
 export const UPLOAD_KINDS_TEXT = 'PDF, Excel, CSV or JSON'
 
-/** Uploads one file as the raw request body (stored in Firestore). Resolves { duplicate, file }. reportName = the NSE report it is for. */
-export const uploadFile = (file, { reportDate, reportName, onProgress } = {}) =>
-  assistantClient
-    .post('/files', file, {
-      headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), ...(reportDate ? { 'X-Report-Date': reportDate } : {}), ...(reportName ? { 'X-Report-Name': encodeURIComponent(reportName) } : {}) },
-      onUploadProgress: (e) => e.total && onProgress?.(e.loaded / e.total),
-      timeout: 180000,
-      maxBodyLength: Infinity,
-    })
-    .then((r) => r.data)
+// There is NO limit on the size or the number of files. A file up to SINGLE_UPLOAD_MAX_BYTES goes as one request; a bigger one
+// is cut into the server's chunks (about 6 MB each), sent three at a time with a retry per chunk, and completed at the end.
+export const SINGLE_UPLOAD_MAX_BYTES = 6 * 1024 * 1024
+const CHUNKS_IN_FLIGHT = 3
+const FILES_IN_FLIGHT = 2 // many files at once are uploaded two at a time, the rest wait their turn
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+let activeUploads = 0
+const waiting = []
+const uploadSlot = async (job) => {
+  if (activeUploads >= FILES_IN_FLIGHT) await new Promise((resolve) => waiting.push(resolve))
+  activeUploads += 1
+  try {
+    return await job()
+  } finally {
+    activeUploads -= 1
+    waiting.shift()?.()
+  }
+}
+
+// A 4xx (other than "too many requests" / "timeout") will not get better by trying again.
+const retryable = (error) => {
+  const status = error?.response?.status
+  return !status || status >= 500 || status === 408 || status === 429
+}
+
+async function putChunk(uploadId, number, blob, onBytes) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await assistantClient.put(`/files/uploads/${uploadId}/chunks/${number}`, blob, {
+        headers: { 'Content-Type': 'application/octet-stream' },
+        onUploadProgress: (e) => onBytes(e.loaded),
+        timeout: 300000,
+        maxBodyLength: Infinity,
+      })
+      return
+    } catch (error) {
+      if (attempt >= 4 || !retryable(error)) throw error
+      onBytes(0)
+      await sleep(500 * 2 ** (attempt - 1))
+    }
+  }
+}
+
+/** Uploads a file of any size in chunks (stored as they arrive). Resolves like uploadFile: { duplicate, file, version, siblings }. */
+export async function uploadFileChunked(file, { reportDate, reportName, onProgress } = {}) {
+  const { data: start } = await assistantClient.post('/files/uploads', { fileName: file.name, sizeBytes: file.size, reportDate: reportDate || undefined, reportName: reportName || undefined })
+  const { uploadId, chunkBytes, chunkCount } = start
+  const sent = new Array(chunkCount).fill(0)
+  const report = () => onProgress?.(Math.min(1, sent.reduce((a, b) => a + b, 0) / file.size))
+  let next = 0
+  let failed = false
+  const worker = async () => {
+    while (next < chunkCount && !failed) {
+      const n = next++
+      const blob = file.slice(n * chunkBytes, Math.min(file.size, (n + 1) * chunkBytes))
+      try {
+        await putChunk(uploadId, n, blob, (loaded) => {
+          sent[n] = Math.min(loaded, blob.size)
+          report()
+        })
+      } catch (error) {
+        failed = true
+        throw error
+      }
+      sent[n] = blob.size
+      report()
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CHUNKS_IN_FLIGHT, chunkCount) }, worker))
+  return (await assistantClient.post(`/files/uploads/${uploadId}/complete`, undefined, { timeout: 300000 })).data
+}
+
+/** Uploads one file (any size; stored in Firestore). Resolves { duplicate, file, version, siblings }. reportName = the NSE report it is for. */
+export const uploadFile = (file, options = {}) =>
+  uploadSlot(() =>
+    file.size > SINGLE_UPLOAD_MAX_BYTES
+      ? uploadFileChunked(file, options)
+      : assistantClient
+          .post('/files', file, {
+            headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), ...(options.reportDate ? { 'X-Report-Date': options.reportDate } : {}), ...(options.reportName ? { 'X-Report-Name': encodeURIComponent(options.reportName) } : {}) },
+            onUploadProgress: (e) => e.total && options.onProgress?.(e.loaded / e.total),
+            timeout: 180000,
+            maxBodyLength: Infinity,
+          })
+          .then((r) => r.data)
+  )
 
 export const listFiles = () => assistantClient.get('/files').then((r) => r.data.files)
 export const updateFile = (id, fields) => assistantClient.patch(`/files/${id}`, fields).then((r) => r.data.file)

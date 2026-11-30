@@ -9,15 +9,53 @@
 
 import { extractDateFilter } from './dateFilter.js'
 import { systemPrompt } from './prompts.js'
-import { parseWorkbook, parseJsonBuffer } from '../ingest/parseSheet.js'
-import { decodeText } from '../ingest/text.js'
+import { sheetToText, cutText, EXTRACT_CHARS } from '../ingest/extract.js'
 import { groupFamilies, versionInfo, currentAndPrevious, effectiveDate, istDay } from './fileFamily.js'
 
-export const MAX_FILES_PER_REQUEST = 5
-export const MAX_TOTAL_BYTES = 20 * 1024 * 1024
+// There is no limit on how many files a question can carry, only on what the model can read:
+//  - PDFs go to the model as they are, and a request can carry about 20 MB of them (PDF_BYTES_BUDGET);
+//  - spreadsheets / CSV / JSON go as text, and the text of all of them together is held to a character budget that is
+//    shared out between them (contextCharBudget) - a file that does not fit whole is cut and the cut is reported.
+// MAX_FILE_IDS_PER_REQUEST only guards the request itself against abuse; MAX_AUTO_SELECTED_FILES caps the files picked by
+// a date or "latest / previous" wording in the question (a date shared by 14 files must not send all 14).
+export const PDF_BYTES_BUDGET = 20 * 1024 * 1024
+export const DEFAULT_CONTEXT_CHAR_BUDGET = 600000
+export const MAX_FILE_IDS_PER_REQUEST = 500
+export const MAX_AUTO_SELECTED_FILES = 5
 const HISTORY_MESSAGES = 10
-// ~85k tokens at worst: numbers tokenize at roughly 1.7 characters per token, and every follow-up resends the file.
-export const MAX_SHEET_CHARS = 150000
+export const MAX_ANSWER_TOKENS = 1500
+export const OPTION_CHAIN_MAX_TOKENS = 2500
+const CUT_OFF_NOTE = '(The answer was cut off because it hit the length limit - ask me to continue, or ask for fewer points at a time.)'
+export { sheetToText }
+
+/** Characters of spreadsheet text one question may carry (env ASSISTANT_CONTEXT_CHAR_BUDGET; default sized for gpt-4.1-mini). */
+export function contextCharBudget(env = process.env) {
+  const n = Number(env.ASSISTANT_CONTEXT_CHAR_BUDGET)
+  return Number.isFinite(n) && n >= 10000 ? Math.floor(n) : DEFAULT_CONTEXT_CHAR_BUDGET
+}
+
+/** Shares `budget` between files that want `wants[i]` characters each: equal shares, what a small file does not use goes to the others. */
+export function allocateChars(wants, budget) {
+  const share = wants.map(() => 0)
+  let left = budget
+  let open = wants.map((_, i) => i)
+  while (open.length && left > 0) {
+    const each = Math.floor(left / open.length)
+    if (each <= 0) break
+    const satisfied = open.filter((i) => wants[i] - share[i] <= each)
+    if (!satisfied.length) {
+      open.forEach((i) => { share[i] += each })
+      left -= each * open.length
+      break
+    }
+    for (const i of satisfied) {
+      left -= wants[i] - share[i]
+      share[i] = wants[i]
+    }
+    open = open.filter((i) => !satisfied.includes(i))
+  }
+  return share
+}
 
 export class ChatError extends Error {
   constructor(status, message) {
@@ -46,7 +84,7 @@ export function chooseFilesByDate(message, library, { now = new Date() } = {}) {
     matched = dated.filter((f) => effectiveDate(f) >= filter.range.from && effectiveDate(f) <= filter.range.to)
     if (!matched.length) note = `The user mentioned report dates ${filter.range.from} to ${filter.range.to}, but no stored file falls in that range. ${stored} Tell the user; do not guess.`
   }
-  matched = [...matched].sort((a, b) => effectiveDate(a).localeCompare(effectiveDate(b))).slice(-MAX_FILES_PER_REQUEST)
+  matched = [...matched].sort((a, b) => effectiveDate(a).localeCompare(effectiveDate(b))).slice(-MAX_AUTO_SELECTED_FILES)
   return { fileIds: matched.map((f) => f.id), note }
 }
 
@@ -113,81 +151,58 @@ export function chooseFilesByVersion(message, library, { conversationFiles = [],
   return { fileIds: picked.map((f) => f.id), note: notes.join(' ') || null, roles }
 }
 
-/** Keeps the most recently attached files within the caps; returns { included (original order), dropped }. */
-export function selectFilesForRequest(files, { maxFiles = MAX_FILES_PER_REQUEST, maxBytes = MAX_TOTAL_BYTES } = {}) {
-  const included = []
+/**
+ * Which files this question can send: every file, except PDFs beyond the PDF byte budget (the most recently attached PDFs win).
+ * Returns { included (original order), dropped } - `dropped` are only PDFs that did not fit; the caller says so.
+ */
+export function selectFilesForRequest(files, { maxPdfBytes = PDF_BYTES_BUDGET } = {}) {
+  const keep = new Set(files.map((f) => f.id))
   let bytes = 0
   for (let i = files.length - 1; i >= 0; i -= 1) {
-    if (included.length < maxFiles && bytes + files[i].sizeBytes <= maxBytes) {
-      included.unshift(files[i])
-      bytes += files[i].sizeBytes
-    }
+    if (files[i].kind !== 'pdf') continue
+    if (bytes + files[i].sizeBytes <= maxPdfBytes) bytes += files[i].sizeBytes
+    else keep.delete(files[i].id)
   }
-  const keep = new Set(included.map((f) => f.id))
-  return { included, dropped: files.filter((f) => !keep.has(f.id)) }
-}
-
-const cutAtLine = (text, max) => {
-  const head = text.slice(0, max)
-  return head.slice(0, Math.max(head.lastIndexOf('\n'), 0) || max)
-}
-
-const truncateBlocks = (blocks, maxChars) => {
-  let text = ''
-  let shown = 0
-  for (const block of blocks) {
-    if (text.length + block.length + 2 > maxChars && shown > 0) break
-    text += (shown ? '\n\n' : '') + block
-    shown += 1
-  }
-  if (text.length > maxChars) text = cutAtLine(text, maxChars)
-  const truncated = shown < blocks.length || text.length < blocks[0].length
-  return { text: truncated ? `${text}\n[truncated - showing ${shown} of ${blocks.length} sections; the rest of the file is not included]` : text, truncated }
-}
-
-const cutLines = (raw, maxChars) => {
-  if (raw.length <= maxChars) return { text: raw, truncated: false }
-  const text = cutAtLine(raw, maxChars)
-  return { text: `${text}\n[truncated - showing the first ${text.split('\n').length} of ${raw.split('\n').length} lines; the rest of the file is not included]`, truncated: true }
+  return { included: files.filter((f) => keep.has(f.id)), dropped: files.filter((f) => !keep.has(f.id)) }
 }
 
 /**
- * A spreadsheet or data file as text for the model -> { text, truncated }. CSV is sent as it is (compact); Excel of any
- * kind (.xlsx .xlsm .xls .xlsb .ods ...) as markdown tables, one block per sheet / 40-row range; JSON as tables when it
- * is an array of records, otherwise pretty-printed. Long files are cut at the cap, on a line or block boundary, with a
- * note saying how much is shown.
+ * Message content parts for the files: a label line each, then the PDF itself or the sheet as text.
+ * The sheets' text shares `charBudget` (allocateChars); one that does not fit whole is cut and reported.
+ * deps: getBytes(file); loadText(file) -> { text, truncated, totalChars? } | { unavailable } (default: read the bytes and convert, capped at EXTRACT_CHARS).
+ * -> { parts, truncated: [{ ...file, coverage }] (coverage 0-1, or null when the file's full size is unknown), unreadable: [{ ...file, reason }] }
  */
-export async function sheetToText(file, buffer, { maxChars = MAX_SHEET_CHARS } = {}) {
-  if (/\.csv$/i.test(file.fileName)) return cutLines(decodeText(buffer), maxChars)
-  if (/\.json$/i.test(file.fileName)) {
-    const { pages, text } = parseJsonBuffer(buffer)
-    if (!pages.length) return cutLines(text, maxChars)
-    const blocks = pages.map((p) => `### ${p.label}\n${p.text}`)
-    if (text) blocks.push(`### Other fields\n${text}`)
-    return truncateBlocks(blocks, maxChars)
-  }
-  const { pages } = await parseWorkbook(buffer, file.fileName)
-  return truncateBlocks(pages.map((p) => `### ${p.label}\n${p.text}`), maxChars)
-}
+export async function buildFileParts(files, { getBytes, loadText, versions = new Map(), charBudget = contextCharBudget() }) {
+  const read = loadText ?? (async (file) => sheetToText(file, await getBytes(file), { maxChars: EXTRACT_CHARS }))
+  const texts = new Map()
+  for (const file of files) if (file.kind !== 'pdf') texts.set(file.id, await read(file))
+  const sheets = files.filter((f) => texts.has(f.id) && !texts.get(f.id).unavailable)
+  const shares = new Map(allocateChars(sheets.map((f) => texts.get(f.id).text.length), charBudget).map((n, i) => [sheets[i].id, n]))
 
-/** Message content parts for the files: a label line each, then the PDF itself or the sheet as text. -> { parts, truncated: files that were cut } */
-export async function buildFileParts(files, { getBytes, versions = new Map() }) {
   const parts = []
   const truncated = []
+  const unreadable = []
   for (const [i, file] of files.entries()) {
     const uploaded = istDay(file.uploadedAt)
     const version = versions.get(file.id)
     const label = `File ${i + 1}: "${file.title}" (${file.fileName}); report date: ${file.reportDate || 'unknown'}${uploaded ? `; uploaded: ${uploaded}` : ''}${version && version.of > 1 ? `; version ${version.n} of ${version.of} of this document` : ''}`
     parts.push({ type: 'text', text: label })
-    const bytes = await getBytes(file)
-    if (file.kind === 'pdf') parts.push({ type: 'file', file: { filename: file.fileName, file_data: `data:application/pdf;base64,${bytes.toString('base64')}` } })
-    else {
-      const sheet = await sheetToText(file, bytes)
-      parts.push({ type: 'text', text: sheet.text })
-      if (sheet.truncated) truncated.push(file)
+    if (file.kind === 'pdf') {
+      const bytes = await getBytes(file)
+      parts.push({ type: 'file', file: { filename: file.fileName, file_data: `data:application/pdf;base64,${bytes.toString('base64')}` } })
+      continue
     }
+    const stored = texts.get(file.id)
+    if (stored.unavailable) {
+      parts.push({ type: 'text', text: `[This file is stored but its contents could not be read for you: ${stored.unavailable}. Say so; do not guess its contents.]` })
+      unreadable.push({ ...file, reason: stored.unavailable })
+      continue
+    }
+    const cut = cutText(stored.text, shares.get(file.id), { totalChars: stored.truncated ? stored.totalChars ?? null : null })
+    parts.push({ type: 'text', text: cut.text })
+    if (cut.truncated || stored.truncated) truncated.push({ ...file, coverage: cut.coverage })
   }
-  return { parts, truncated }
+  return { parts, truncated, unreadable }
 }
 
 /** system -> files -> earlier messages -> the new question (with any note appended). The files come first so the prompt prefix stays stable between turns. */
@@ -204,10 +219,11 @@ export function buildMessages({ now, parts, history = [], message, note, optionC
 }
 
 const brief = ({ id, title, reportDate, uploadedAt, kind, sizeBytes }) => ({ id, title, reportDate: reportDate ?? null, uploadedAt: uploadedAt ?? null, kind, sizeBytes })
+const coverageText = (coverage) => (coverage == null ? 'only the first part read' : `about ${Math.max(1, Math.round(coverage * 100))}% read`)
 
 /**
  * deps: conversations { create, get, setFiles, listMessages, appendMessages },
- *       files { list, getBytes }, optionChain(context, now) -> text block (only called when the request has one), chat(messages, options) -> { message: { content }, usage }, logUsage?, now?
+ *       files { list, getBytes, getText? (file -> the stored text of a sheet: { text, truncated, totalChars? } | { unavailable }) }, optionChain(context, now) -> text block (only called when the request has one), chat(messages, options) -> { message: { content }, usage }, logUsage?, now?
  */
 export async function runChat({ conversationId, message, fileIds = [], optionChain = null, wordLimit = null }, deps) {
   const now = deps.now ?? new Date()
@@ -241,18 +257,22 @@ export async function runChat({ conversationId, message, fileIds = [], optionCha
   const attached = [...new Set([...previous, ...thisTurn])] // what the conversation keeps
   const requestIds = optionChain ? [...fileIds] : inherited ? (lastUser.fileIds ?? []).filter((id) => byId.has(id)) : attached // what this question sees
   const { included, dropped } = selectFilesForRequest(requestIds.map((id) => byId.get(id)))
-  const droppedNote = dropped.length ? `These attached files were left out because of size limits: ${dropped.map((f) => `"${f.title}"`).join(', ')}. Tell the user.` : null
+  const droppedNote = dropped.length ? `These PDFs were left out because a question can carry only about ${PDF_BYTES_BUDGET / 1024 / 1024} MB of PDFs: ${dropped.map((f) => `"${f.title}"`).join(', ')}. Tell the user, and suggest asking about fewer PDFs at a time.` : null
 
-  const { parts, truncated } = await buildFileParts(included, { getBytes: deps.files.getBytes, versions: versionInfo(library) })
-  const truncatedNote = truncated.length ? `These files are too long and only the first part was included: ${truncated.map((f) => `"${f.title}"`).join(', ')}. Say so if the answer might depend on the rest.` : null
+  const { parts, truncated, unreadable } = await buildFileParts(included, { getBytes: deps.files.getBytes, loadText: deps.files.getText, versions: versionInfo(library) })
+  const truncatedNote = truncated.length ? `These files are longer than the model can read in one question, so only part of each was included: ${truncated.map((f) => `"${f.title}" (${coverageText(f.coverage)})`).join(', ')}. Say so if the answer might depend on the rest.` : null
+  const unreadableNote = unreadable.length ? `These files could not be read: ${unreadable.map((f) => `"${f.title}" (${f.reason})`).join('; ')}. Tell the user.` : null
   // Fetched after the cheap checks above, so a bad conversation or file id never costs a Groww call.
   const optionChainBlock = optionChain ? await deps.optionChain(optionChain, now) : inherited ? inherited.optionChainBlock : null
   const optionChainUsed = optionChain ?? (inherited ? inherited.optionChain ?? null : null)
-  const notes = [optionChainMode ? null : auto.note, droppedNote, truncatedNote].filter(Boolean).join(' ') || null
+  const notes = [optionChainMode ? null : auto.note, droppedNote, unreadableNote, truncatedNote].filter(Boolean).join(' ') || null
   const messages = buildMessages({ now, parts, history, message, note: notes, optionChain: optionChainBlock, wordLimit })
 
-  const reply = await deps.chat(messages, { maxTokens: 1500, temperature: 0.2 })
-  const answer = String(reply?.message?.content ?? '').trim()
+  // An option chain question can list several asks (a whole group), so it gets room for a longer answer.
+  const reply = await deps.chat(messages, { maxTokens: optionChainMode ? OPTION_CHAIN_MAX_TOKENS : MAX_ANSWER_TOKENS, temperature: 0.2 })
+  const raw = String(reply?.message?.content ?? '').trim()
+  const cutOff = Boolean(raw) && reply?.finishReason === 'length'
+  const answer = cutOff ? `${raw}\n\n${CUT_OFF_NOTE}` : raw
   if (!answer) throw new ChatError(502, 'The model returned an empty answer')
 
   if (!conversation) conversation = await deps.conversations.create({ title: message.slice(0, 60) })
@@ -271,8 +291,10 @@ export async function runChat({ conversationId, message, fileIds = [], optionCha
     files: included.map(brief),
     newlyAttached: newly.map((id) => ({ ...brief(byId.get(id)), auto: !fileIds.includes(id), role: byVersion.roles[id] ?? null })),
     dropped: dropped.map(brief),
-    truncated: truncated.map(brief),
+    truncated: truncated.map((f) => ({ ...brief(f), coverage: f.coverage })),
+    unreadable: unreadable.map((f) => ({ ...brief(f), reason: f.reason })),
     optionChain: optionChainBlock ? { ...optionChainUsed, carriedOver: Boolean(inherited) } : null,
+    answerCutOff: cutOff,
     usage: reply.usage ?? null,
   }
 }

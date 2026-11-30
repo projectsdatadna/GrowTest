@@ -33,7 +33,8 @@ export async function buildAssistantApp() {
 }
 
 let appPromise
-export const growtestAssistantApi = onRequest({ secrets: SECRETS, timeoutSeconds: 300, memory: '1GiB', concurrency: 10 }, async (req, res) => {
+// 2 GiB / concurrency 5: a large workbook is unzipped in memory to read its first rows (ingest/extract.js), and chunk uploads of big files run alongside questions.
+export const growtestAssistantApi = onRequest({ secrets: SECRETS, timeoutSeconds: 300, memory: '2GiB', concurrency: 5 }, async (req, res) => {
   appPromise ??= buildAssistantApp()
   try {
     const app = await appPromise

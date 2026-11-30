@@ -7,8 +7,16 @@ import { detectReportDate, isoDate } from './reportDate.js'
 import { istToday } from '../assistant/dateFilter.js'
 import { hasUtf16Bom } from './text.js'
 
-// Cloud Functions' request body parser rejects bodies over 10 MB before the app sees them.
-export const MAX_FILE_BYTES = 9 * 1024 * 1024
+// There is NO limit on how large a file may be. A request body is limited by the platform (about 32 MB on Cloud Run), so
+// a file is sent either as ONE request (up to SINGLE_REQUEST_MAX_BYTES, POST /files) or, when it is bigger, in chunks
+// of CHUNK_BYTES (POST /files/uploads, PUT .../chunks/:n, POST .../complete) that are stored as they arrive.
+export const SINGLE_REQUEST_MAX_BYTES = 9 * 1024 * 1024
+// 8 Firestore parts of 800 KB: a chunk is always a whole number of parts, so a part's id follows from the chunk number and a retried chunk overwrites itself.
+export const PART_BYTES = 800 * 1024
+export const CHUNK_BYTES = 8 * PART_BYTES
+// A workbook / JSON above these sizes is stored without being fully parsed (that could exhaust the function's memory):
+// the AI reads a bounded preview of it instead (see ingest/extract.js).
+export const FULL_PARSE_MAX_BYTES = 15 * 1024 * 1024
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
 // Every type we accept. `zip` / `ole` = what the file must start with (so garbage never reaches the model); `text` = CSV / JSON.
 export const FILE_TYPES = {
@@ -38,14 +46,13 @@ export const MAX_REPORT_NAME = 120
 /** A report name trimmed to its limit, or '' when there is none. */
 export const cleanReportName = (value) => (typeof value === 'string' ? value.trim().slice(0, MAX_REPORT_NAME) : '')
 
-/** { fileName, sizeBytes, reportDate?, title?, reportName? } -> { error } | { value }. reportName = the NSE report the file is for (set from the Assistant's report popup). */
+/** { fileName, sizeBytes, reportDate?, title?, reportName? } -> { error } | { value }. No size ceiling. reportName = the NSE report the file is for (set from the Assistant's report popup). */
 export function validateUpload({ fileName, sizeBytes, reportDate, title, reportName } = {}, options) {
   if (typeof fileName !== 'string' || !fileName.trim()) return { error: 'The file name is missing' }
   const extension = extensionOf(fileName)
   const type = FILE_TYPES[extension]
   if (!type) return { error: `Unsupported file type .${extension || '?'} - upload PDF, Excel (.xlsx .xlsm .xls .xlsb ...), .csv or .json` }
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return { error: 'The file is empty' }
-  if (sizeBytes > MAX_FILE_BYTES) return { error: `The file is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB` }
 
   let date = null
   let dateSource = null

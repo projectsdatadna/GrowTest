@@ -8,7 +8,8 @@ import * as defaultConversations from './chatFirestoreClient.js'
 import * as defaultFiles from './filesFirestoreClient.js'
 import { chatCompletion, getChatConfigFromEnv } from './aiClient.js'
 import { logAiUsage } from './aiUsageFirestoreClient.js'
-import { runChat, ChatError, MAX_FILES_PER_REQUEST } from './assistant/chatEngine.js'
+import { runChat, ChatError, MAX_FILE_IDS_PER_REQUEST } from './assistant/chatEngine.js'
+import { loadStoredText } from './ingest/extract.js'
 import { publicFile } from './fileRoutes.js'
 import { buildOptionChainContext, validateChatContext } from './assistant/optionChainContext.js'
 
@@ -20,7 +21,8 @@ export function validateChatRequest(body) {
   if (typeof message !== 'string' || !message.trim()) return { error: 'Type a question first' }
   if (message.length > MAX_MESSAGE_CHARS) return { error: `The message is longer than ${MAX_MESSAGE_CHARS} characters` }
   if (conversationId != null && !ID.test(String(conversationId))) return { error: 'Invalid conversation id' }
-  if (fileIds != null && (!Array.isArray(fileIds) || fileIds.length > MAX_FILES_PER_REQUEST || !fileIds.every((id) => ID.test(String(id))))) return { error: `Attach up to ${MAX_FILES_PER_REQUEST} files` }
+  if (fileIds != null && (!Array.isArray(fileIds) || fileIds.length > MAX_FILE_IDS_PER_REQUEST)) return { error: `Too many files in one question (more than ${MAX_FILE_IDS_PER_REQUEST})` }
+  if (fileIds != null && !fileIds.every((id) => ID.test(String(id)))) return { error: 'Invalid file id' }
   const context = validateChatContext(body)
   if (context.error) return { error: context.error }
   return { value: { message: message.trim(), conversationId: conversationId ?? null, fileIds: [...new Set(fileIds ?? [])], ...context.value } }
@@ -30,7 +32,7 @@ export function registerChatRoutes(app, { conversations = defaultConversations, 
   const config = () => getChatConfigFromEnv()
   const deps = {
     conversations: { create: (c) => conversations.createConversation(c), get: (id) => conversations.getConversation(id), setFiles: (id, ids) => conversations.setConversationFiles(id, ids), listMessages: (id) => conversations.listMessages(id), appendMessages: (id, m) => conversations.appendMessages(id, m) },
-    files: { list: () => files.listFiles(), getBytes: (f) => files.getFileBytes(f) },
+    files: { list: () => files.listFiles(), getBytes: (f) => files.getFileBytes(f), getText: (f) => loadStoredText(files, f) },
     optionChain: optionChain ?? ((context, now) => buildOptionChainContext(context, {}, now)),
     chat: chat ?? ((messages, options) => chatCompletion(messages, config(), options)),
     logUsage: logUsage ?? ((entry) => logAiUsage({ ...entry, model: config().deployment })),

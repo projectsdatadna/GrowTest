@@ -1,23 +1,23 @@
 /**
  * The Report popup (every topic except Option Chain): Topic -> Exact NSE report name -> the FILES (upload new ones, and / or
- * pick ones already stored - up to 5 per question) -> an optional word limit -> Questions to analyse. A question can only be
+ * pick ones already stored - any number, any size) -> an optional word limit -> Questions to analyse. A question can only be
  * picked once a file is ready. Picking copies the question into the message box (it is never sent) and attaches the files
  * to the next message.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getQuestionBank, listFiles, uploadFile, updateFile, errorText, MAX_UPLOAD_BYTES, UPLOAD_EXTENSIONS, UPLOAD_ACCEPT } from '../../services/api'
+import { getQuestionBank, listFiles, uploadFile, updateFile, errorText, UPLOAD_EXTENSIONS, UPLOAD_ACCEPT } from '../../services/api'
 import Spinner from '../Spinner'
 import { PickerShell, Field, fieldClass, LoadState, QuestionList } from './pickerParts'
-import { findReports, findQuestions, reportTopics, filesForReport, reportQuestionProblem, filesLeft, pickedContext, MAX_FILES_PER_QUESTION, WORD_LIMIT_RANGE } from './questionBank'
+import { findReports, findQuestions, reportTopics, filesForReport, reportQuestionProblem, pickedContext, WORD_LIMIT_RANGE } from './questionBank'
 
 const extensionOf = (name) => (/\.([A-Za-z0-9]+)$/.exec(name)?.[1] || '').toLowerCase()
 const formatSize = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
 
-function StoredFile({ file, selected, disabled, onSelect }) {
+function StoredFile({ file, selected, onSelect }) {
   return (
     <li>
-      <button type="button" onClick={() => onSelect(file)} aria-pressed={selected} disabled={disabled && !selected} className={`w-full text-left rounded-lg border px-md py-xs text-xs flex items-center gap-xs disabled:opacity-50 ${selected ? 'border-primary bg-surface-container-highest' : 'border-outline-variant bg-surface-container-low hover:bg-surface-container-highest'}`}>
+      <button type="button" onClick={() => onSelect(file)} aria-pressed={selected} className={`w-full text-left rounded-lg border px-md py-xs text-xs flex items-center gap-xs ${selected ? 'border-primary bg-surface-container-highest' : 'border-outline-variant bg-surface-container-low hover:bg-surface-container-highest'}`}>
         <span className="flex-1 min-w-0 truncate text-on-surface" title={file.fileName}>{file.title}</span>
         <span className="text-[11px] text-on-surface-variant shrink-0">{file.reportDate || 'no date'} · {formatSize(file.sizeBytes)}</span>
       </button>
@@ -25,8 +25,7 @@ function StoredFile({ file, selected, disabled, onSelect }) {
   )
 }
 
-/** attachedCount = files already waiting for the next question (they count towards the limit of 5). */
-export default function ReportPicker({ onPick, onClose, attachedCount = 0 }) {
+export default function ReportPicker({ onPick, onClose }) {
   const [topics, setTopics] = useState(null)
   const [loadError, setLoadError] = useState('')
   const [topic, setTopic] = useState('')
@@ -61,13 +60,10 @@ export default function ReportPicker({ onPick, onClose, attachedCount = 0 }) {
     setReport(list.length === 1 ? list[0].report : '') // a topic with one report needs no second choice
   }
 
-  const room = filesLeft(attachedCount) // how many more files the next question can take
-  const counted = files.filter((f) => f.status !== 'error').length
   const patch = (key, fields) => setFiles((list) => list.map((f) => (f.key === key ? { ...f, ...fields } : f)))
   const remove = (key) => setFiles((list) => list.filter((f) => f.key !== key))
 
   const upload = (chosen) => {
-    let free = room - counted
     for (const one of Array.from(chosen)) {
       const key = `u${nextKey.current++}`
       const base = { key, title: one.name.replace(/\.[^.]+$/, ''), fileName: one.name, reportDate: null, sizeBytes: one.size, progress: 0 }
@@ -75,15 +71,6 @@ export default function ReportPicker({ onPick, onClose, attachedCount = 0 }) {
         setFiles((list) => [...list, { ...base, status: 'error', message: `Unsupported type - use ${UPLOAD_EXTENSIONS.map((e) => `.${e}`).join(', ')}` }])
         continue
       }
-      if (one.size > MAX_UPLOAD_BYTES) {
-        setFiles((list) => [...list, { ...base, status: 'error', message: `Larger than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB` }])
-        continue
-      }
-      if (free <= 0) {
-        setFiles((list) => [...list, { ...base, status: 'error', message: `Only ${MAX_FILES_PER_QUESTION} files can go with one question - not added` }])
-        continue
-      }
-      free -= 1
       setFiles((list) => [...list, { ...base, status: 'uploading' }])
       setProblem('')
       uploadFile(one, { reportDate: reportDate || undefined, reportName: report, onProgress: (progress) => patch(key, { progress }) })
@@ -99,7 +86,6 @@ export default function ReportPicker({ onPick, onClose, attachedCount = 0 }) {
   const toggleStored = (f) => {
     setProblem('')
     if (files.some((x) => x.id === f.id)) return setFiles((list) => list.filter((x) => x.id !== f.id))
-    if (counted >= room) return
     setFiles((list) => [...list, { key: `s${f.id}`, id: f.id, title: f.title, fileName: f.fileName, reportDate: f.reportDate, sizeBytes: f.sizeBytes, status: 'ready' }])
     if (report && !f.reportName) updateFile(f.id, { reportName: report }).then(loadStored).catch(() => {}) // remember which report it is for; best effort
   }
@@ -134,13 +120,12 @@ export default function ReportPicker({ onPick, onClose, attachedCount = 0 }) {
           </div>
 
           <fieldset className="flex flex-col gap-xs rounded-lg border border-outline-variant p-md" disabled={!canUpload}>
-            <legend className="px-xs text-[11px] uppercase tracking-wide text-on-surface-variant">Files for this report (up to {room} for this question)</legend>
+            <legend className="px-xs text-[11px] uppercase tracking-wide text-on-surface-variant">Files for this report (any number, any size)</legend>
             {!canUpload && <p className="text-sm text-on-surface-variant">Select a topic and a report first.</p>}
-            {canUpload && room === 0 && <p className="text-sm text-bearish">{MAX_FILES_PER_QUESTION} files are already attached to the next question. Remove one to add another.</p>}
             {canUpload && (
               <>
                 <div className="flex items-end gap-md flex-wrap">
-                  <button type="button" onClick={() => inputRef.current?.click()} disabled={counted >= room} className="h-9 px-md rounded-lg border border-outline-variant text-sm text-on-surface flex items-center gap-xs hover:bg-surface-container-highest disabled:opacity-50">
+                  <button type="button" onClick={() => inputRef.current?.click()} className="h-9 px-md rounded-lg border border-outline-variant text-sm text-on-surface flex items-center gap-xs hover:bg-surface-container-highest">
                     <span className="material-symbols-outlined text-[18px]">upload_file</span>
                     Upload files
                   </button>
@@ -168,13 +153,13 @@ export default function ReportPicker({ onPick, onClose, attachedCount = 0 }) {
                     {matching.length > 0 && (
                       <div className="flex flex-col gap-xs">
                         <span className="text-[11px] text-on-surface-variant">Stored files for “{report}” — click to add or remove</span>
-                        <ul className="flex flex-col gap-xs max-h-[120px] overflow-y-auto">{matching.map((f) => <StoredFile key={f.id} file={f} selected={files.some((x) => x.id === f.id)} disabled={counted >= room} onSelect={toggleStored} />)}</ul>
+                        <ul className="flex flex-col gap-xs max-h-[120px] overflow-y-auto">{matching.map((f) => <StoredFile key={f.id} file={f} selected={files.some((x) => x.id === f.id)} onSelect={toggleStored} />)}</ul>
                       </div>
                     )}
                     {others.length > 0 && (
                       <details className="text-xs" open={matching.length === 0}>
                         <summary className="cursor-pointer text-on-surface-variant">{matching.length ? 'Other stored files' : 'Stored files — click to add or remove'} ({others.length})</summary>
-                        <ul className="flex flex-col gap-xs mt-xs max-h-[120px] overflow-y-auto">{others.map((f) => <StoredFile key={f.id} file={f} selected={files.some((x) => x.id === f.id)} disabled={counted >= room} onSelect={toggleStored} />)}</ul>
+                        <ul className="flex flex-col gap-xs mt-xs max-h-[120px] overflow-y-auto">{others.map((f) => <StoredFile key={f.id} file={f} selected={files.some((x) => x.id === f.id)} onSelect={toggleStored} />)}</ul>
                       </details>
                     )}
                     {matching.length + others.length === 0 && <p className="text-xs text-on-surface-variant">No stored files yet — upload some.</p>}
