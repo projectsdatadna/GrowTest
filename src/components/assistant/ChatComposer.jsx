@@ -6,7 +6,7 @@
  */
 
 import { useRef, useState } from 'react'
-import { uploadFile, updateFile, errorText, MAX_UPLOAD_BYTES, UPLOAD_EXTENSIONS, UPLOAD_ACCEPT, UPLOAD_KINDS_TEXT, SPREADSHEET_EXTENSIONS } from '../../services/api'
+import { uploadFile, updateFile, errorText, UPLOAD_EXTENSIONS, UPLOAD_ACCEPT, UPLOAD_KINDS_TEXT, SPREADSHEET_EXTENSIONS } from '../../services/api'
 import Spinner from '../Spinner'
 import QuestionPicker from './QuestionPicker'
 import { insertQuestion, chipLabel } from './questionBank'
@@ -92,10 +92,6 @@ export default function ChatComposer({ chips, setChips, onSend, busy, addFilesRe
         setChips((c) => [...c, { ...base, status: 'error', message: `Unsupported type - use ${UPLOAD_EXTENSIONS.map((e) => `.${e}`).join(', ')}` }])
         continue
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
-        setChips((c) => [...c, { ...base, status: 'error', message: `Larger than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB` }])
-        continue
-      }
       setChips((c) => [...c, { ...base, status: 'uploading' }])
       uploadFile(file, { onProgress: (progress) => patchChip(key, { progress }) })
         .then(({ file: stored, duplicate, version }) => patchChip(key, { status: 'ready', id: stored.id, title: stored.title, fileName: stored.fileName, reportDate: stored.reportDate, sizeBytes: stored.sizeBytes, message: uploadMessage({ duplicate, file: stored, version }) }))
@@ -159,7 +155,7 @@ export default function ChatComposer({ chips, setChips, onSend, busy, addFilesRe
         </ul>
       )}
       <div className="flex items-end gap-xs">
-        <QuestionPicker current={chatContext} onPick={pickQuestion} disabled={busy} attachedCount={chips.filter((c) => c.status !== 'error').length} />
+        <QuestionPicker current={chatContext} onPick={pickQuestion} disabled={busy} />
         <button type="button" onClick={() => inputRef.current?.click()} title={`Attach a ${UPLOAD_KINDS_TEXT} file`} aria-label="Attach a file" className="p-sm rounded-lg text-on-surface-variant hover:bg-surface-container-highest">
           <span className="material-symbols-outlined">attach_file</span>
         </button>

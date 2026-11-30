@@ -19,6 +19,23 @@ export function insertQuestion(current, question, max = MAX_MESSAGE_CHARS) {
   return combined.length <= max ? combined : question
 }
 
+/** Questions -> [{ group, questions }] in order, consecutive questions with the same `group` together. No group at all -> [] (the caller shows a flat list). */
+export function groupQuestions(questions) {
+  const list = questions ?? []
+  if (!list.some((q) => q.group)) return []
+  const groups = []
+  for (const q of list) {
+    const name = q.group || ''
+    const last = groups.at(-1)
+    if (last && last.group === name) last.questions.push(q)
+    else groups.push({ group: name, questions: [q] })
+  }
+  return groups
+}
+
+/** A whole group as one message: one bullet per question, so e.g. the seven Trade Recommendation asks go together. */
+export const joinGroup = (group, questions) => `${group ? `${group}:\n` : ''}${(questions ?? []).map((q) => `- ${q.text}`).join('\n')}`
+
 // "Compare with": how far before the chosen time the earlier snapshot is looked up. Same keys as the server.
 export const COMPARE_OPTIONS = [
   { value: '15m', label: '15 minutes' },
@@ -92,11 +109,6 @@ export function optionChainProblem({ source, symbol, expiryDate, date, time, wor
   } else if (!DATE.test(expiryDate || '')) return 'Pick an expiry date first'
   return wordLimitProblem(wordLimit)
 }
-
-export const MAX_FILES_PER_QUESTION = 5 // the server's cap per question (MAX_FILES_PER_REQUEST)
-
-/** How many more files can be attached to the next question. */
-export const filesLeft = (attached, max = MAX_FILES_PER_QUESTION) => Math.max(0, max - (attached || 0))
 
 /** Why a report question cannot be picked yet: it needs at least one finished file (`files`: the popup's selected files). */
 export function reportQuestionProblem({ files, wordLimit }) {

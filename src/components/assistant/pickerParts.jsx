@@ -58,26 +58,50 @@ export function LoadState({ topics, loadError, onRetry }) {
   return topics ? null : <div className="flex items-center gap-xs text-sm text-on-surface-variant"><Spinner />Loading questions…</div>
 }
 
-/** "Questions to analyse": clicking one calls onPick(question) - the caller copies it into the message box. */
-export function QuestionList({ questions, onPick, emptyText, problem }) {
+function QuestionButton({ q, onPick }) {
+  return (
+    <button type="button" onClick={() => onPick(q)} className="w-full text-left rounded-lg border border-outline-variant bg-surface-container-low hover:bg-surface-container-highest px-md py-sm flex flex-col gap-[2px]">
+      <span className="text-sm text-on-surface">{q.text}</span>
+      {(q.signal || q.movement) && <span className="text-[11px] text-on-surface-variant">{[q.signal, q.movement && `→ ${q.movement}`].filter(Boolean).join(' · ')}</span>}
+    </button>
+  )
+}
+
+/**
+ * "Questions to analyse": clicking one calls onPick(question) - the caller copies it into the message box.
+ * `groups` ([{ group, questions }], optional) shows them under collapsible headings; each heading has an "Add all"
+ * button that calls onPickGroup(group, questions) so a whole group goes into the box as one message.
+ */
+export function QuestionList({ questions, groups, onPick, onPickGroup, emptyText, problem }) {
   return (
     <div className="flex flex-col gap-xs">
       <span className="text-[11px] uppercase tracking-wide text-on-surface-variant">Questions to analyse</span>
-      {questions ? (
-        <ul className="flex flex-col gap-xs" aria-label="Questions to analyse">
-          {questions.map((q) => (
-            <li key={q.id}>
-              <button type="button" onClick={() => onPick(q)} className="w-full text-left rounded-lg border border-outline-variant bg-surface-container-low hover:bg-surface-container-highest px-md py-sm flex flex-col gap-[2px]">
-                <span className="text-sm text-on-surface">{q.text}</span>
-                {(q.signal || q.movement) && <span className="text-[11px] text-on-surface-variant">{[q.signal, q.movement && `→ ${q.movement}`].filter(Boolean).join(' · ')}</span>}
-              </button>
-            </li>
+      {problem && <p className="text-sm text-bearish sticky top-0 z-10 bg-surface py-xs" role="alert">{problem}</p>}
+      {questions && groups?.length ? (
+        <div className="flex flex-col gap-xs" aria-label="Questions to analyse">
+          {groups.map((g, i) => (
+            <details key={g.group || i} open={i === 0} className="rounded-lg border border-outline-variant">
+              <summary className="cursor-pointer px-md py-xs text-sm font-medium text-on-surface flex items-center gap-xs">
+                <span className="flex-1">{g.group || 'Questions'} <span className="text-[11px] font-normal text-on-surface-variant">({g.questions.length})</span></span>
+                {onPickGroup && (
+                  <button type="button" onClick={(e) => { e.preventDefault(); onPickGroup(g.group, g.questions) }} aria-label={`Add all ${g.questions.length} ${g.group} questions`} className="text-[11px] px-sm py-[2px] rounded-lg border border-outline-variant text-on-surface hover:bg-surface-container-highest">
+                    Add all {g.questions.length}
+                  </button>
+                )}
+              </summary>
+              <ul className="flex flex-col gap-xs p-xs">
+                {g.questions.map((q) => <li key={q.id}><QuestionButton q={q} onPick={onPick} /></li>)}
+              </ul>
+            </details>
           ))}
+        </div>
+      ) : questions ? (
+        <ul className="flex flex-col gap-xs" aria-label="Questions to analyse">
+          {questions.map((q) => <li key={q.id}><QuestionButton q={q} onPick={onPick} /></li>)}
         </ul>
       ) : (
         <p className="text-sm text-on-surface-variant">{emptyText}</p>
       )}
-      {problem && <p className="text-sm text-bearish" role="alert">{problem}</p>}
     </div>
   )
 }

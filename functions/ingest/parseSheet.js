@@ -59,14 +59,18 @@ export async function parseXlsx(buffer) {
 
 // SheetJS reads what ExcelJS cannot: the old binary .xls / .xlt, .xlsb and OpenDocument .ods. Cells come as the text
 // Excel shows (raw: false), so a number keeps its format and a date reads as a date.
-export function parseWithSheetJs(buffer) {
-  const workbook = SheetJS.read(buffer, { type: 'buffer', cellDates: true })
+export function parseWithSheetJs(buffer, { sheetRows } = {}) {
+  // sheetRows: read only the first N rows of every sheet (a bounded preview of a very large workbook). `rowsCut` says some sheet had more.
+  const workbook = SheetJS.read(buffer, { type: 'buffer', cellDates: true, ...(sheetRows ? { sheetRows } : {}) })
   const pages = []
+  let rowsCut = false
   for (const name of workbook.SheetNames) {
-    const rows = SheetJS.utils.sheet_to_json(workbook.Sheets[name], { header: 1, raw: false, defval: '', blankrows: false })
+    const sheet = workbook.Sheets[name]
+    if (sheetRows && sheet['!fullref'] && sheet['!fullref'] !== sheet['!ref']) rowsCut = true
+    const rows = SheetJS.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '', blankrows: false })
     pages.push(...rowsToPages(rows, name, pages.length + 1))
   }
-  return { pageCount: pages.length, pages, needsOcr: false }
+  return { pageCount: pages.length, pages, needsOcr: false, rowsCut }
 }
 
 const OOXML = new Set(['xlsx', 'xlsm', 'xltx', 'xltm'])

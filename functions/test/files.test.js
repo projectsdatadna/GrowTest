@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import express from 'express'
 import ExcelJS from 'exceljs'
 import { splitIntoParts, joinParts, PART_BYTES } from '../filesFirestoreClient.js'
-import { validateUpload, sniffContent, safeFileName, MAX_FILE_BYTES } from '../ingest/uploadRequest.js'
+import crypto from 'node:crypto'
+import { validateUpload, sniffContent, safeFileName, SINGLE_REQUEST_MAX_BYTES, CHUNK_BYTES } from '../ingest/uploadRequest.js'
 import { detectReportDate, findDateIn, isoDate } from '../ingest/reportDate.js'
 import { parseXlsx, parseCsvBuffer } from '../ingest/parseSheet.js'
 import { registerFileRoutes } from '../fileRoutes.js'
@@ -42,7 +43,8 @@ test('upload validation: type, size, date from header or file name, safe names',
   assert.deepEqual([undated.reportDate, undated.reportDateSource], ['2025-11-21', 'upload'], 'no date anywhere: the upload day in IST')
   assert.equal(validateUpload({ fileName: 'a.xlsx', sizeBytes: 5 }).value.kind, 'sheet')
   assert.match(validateUpload({ fileName: 'x.exe', sizeBytes: 5 }).error, /Unsupported/)
-  assert.match(validateUpload({ ...ok, sizeBytes: MAX_FILE_BYTES + 1 }).error, /larger than 9 MB/)
+  assert.equal(validateUpload({ ...ok, sizeBytes: 5e9 }).value.sizeBytes, 5e9, 'there is no size limit')
+  assert.equal(CHUNK_BYTES % PART_BYTES, 0, 'a chunk is a whole number of storage parts')
   assert.match(validateUpload({ ...ok, sizeBytes: 0 }).error, /empty/)
   assert.match(validateUpload({ ...ok, reportDate: '2025-13-45' }, { now: NOW }).error, /valid date/)
   assert.equal(safeFileName('../../etc/passwd'), 'passwd')
@@ -95,12 +97,25 @@ test('csv parsing: the NSE participant OI file (doubled quotes in the title row)
 // ---- routes, with an in-memory store ----
 function memoryStore() {
   const files = new Map()
+  const uploads = new Map()
+  const chunkData = new Map()
+  const extracts = new Map()
   let n = 0
   return {
     files,
+    uploads,
+    extracts,
+    createUpload: async (data) => { const id = `upload${String(++n).padStart(8, '0')}`; const u = { id, ...data, chunks: {}, expiresAt: new Date(Date.now() + 3600000).toISOString() }; uploads.set(id, u); chunkData.set(id, new Map()); return u },
+    getUpload: async (id) => uploads.get(id) ?? null,
+    putChunk: async (upload, i, buffer) => { chunkData.get(upload.id).set(i, buffer); upload.chunks[i] = { bytes: buffer.length, sha256: crypto.createHash('sha256').update(buffer).digest('hex') } },
+    finishUpload: async (upload, meta) => { const bytes = Buffer.concat([...chunkData.get(upload.id).keys()].sort((a, b) => a - b).map((k) => chunkData.get(upload.id).get(k))); const f = { id: upload.id, ...meta, partCount: 1, deleted: false, uploadedAt: new Date(2026, 10, ++n).toISOString(), bytes }; files.set(f.id, f); uploads.delete(upload.id); return f },
+    discardUpload: async (id) => { uploads.delete(id); chunkData.delete(id) },
+    readPrefix: async (file, max) => files.get(file.id).bytes.subarray(0, max),
+    getExtract: async (id) => extracts.get(id) ?? null,
+    saveExtract: async (id, e) => { extracts.set(id, e) },
     createFile: async (meta, buffer) => { const id = `file${String(++n).padStart(8, '0')}`; const f = { id, ...meta, partCount: 1, deleted: false, uploadedAt: new Date(2026, 10, n).toISOString(), bytes: buffer }; files.set(id, f); return f },
     getFile: async (id) => files.get(id) ?? null,
-    getFileBytes: async (f) => files.get(f.id).bytes,
+    getFileBytes: async (f) => (files.get(f.id) ?? { bytes: Buffer.concat([...chunkData.get(f.id).keys()].sort((a, b) => a - b).map((k) => chunkData.get(f.id).get(k))) }).bytes,
     listFiles: async () => [...files.values()].filter((f) => !f.deleted).reverse(),
     findFileBySha256: async (sha, date = null) => [...files.values()].find((f) => f.sha256 === sha && !f.deleted && (f.reportDate ?? null) === date) ?? null,
     updateFile: async (id, fields) => Object.assign(files.get(id), fields),
@@ -117,7 +132,7 @@ async function start() {
 }
 const upload = (base, name, body, headers = {}) => fetch(`${base}/files`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(name), ...headers }, body })
 
-test('POST /files: stores, detects the date, dedupes by content, rejects bad type / fake PDF / empty / oversize', async () => {
+test('POST /files: stores, detects the date, dedupes by content, rejects bad type / fake PDF / empty / over the single-request size (that goes in chunks)', async () => {
   const { base, store, close } = await start()
   const pdf = Buffer.from('%PDF-1.4 hello world')
   const created = await upload(base, 'FII 14-11-2025.pdf', pdf)
@@ -145,9 +160,9 @@ test('POST /files: stores, detects the date, dedupes by content, rejects bad typ
   assert.equal((await upload(base, 'fake.pdf', Buffer.from('<html>nope</html>'))).status, 422)
   assert.equal((await upload(base, 'e.pdf', Buffer.alloc(0))).status, 400)
   assert.equal((await upload(base, 'bad.pdf', Buffer.from('%PDF-1.4 x'), { 'x-report-date': '2025-99-99' })).status, 400)
-  const huge = await upload(base, 'big.pdf', Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(MAX_FILE_BYTES + 2 * 1024 * 1024)]))
+  const huge = await upload(base, 'big.pdf', Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(SINGLE_REQUEST_MAX_BYTES + 2 * 1024 * 1024)]))
   assert.equal(huge.status, 413)
-  assert.match((await huge.json()).error, /9 MB/)
+  assert.match((await huge.json()).error, /too large for one request.*9 MB.*in pieces/)
   assert.equal((await fetch(`${base}/files`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":1}' })).status, 400)
   close()
 })
@@ -256,5 +271,113 @@ test('POST /files: a wrong extension, a fake workbook, broken JSON and empty dat
   const empty = SheetJS.utils.book_new()
   SheetJS.utils.book_append_sheet(empty, SheetJS.utils.aoa_to_sheet([]), 'Empty')
   assert.equal((await upload(base, 'empty.xls', Buffer.from(SheetJS.write(empty, { type: 'buffer', bookType: 'biff8' })))).status, 422)
+  close()
+})
+
+// ---- chunked upload: any size ----
+const json = (base, method, path, body) => fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const putChunk = (base, id, n, body) => fetch(`${base}/files/uploads/${id}/chunks/${n}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body })
+const csvOfSize = (bytes) => { const line = '2026-11-23,SYMBOL,123.45\n'; return Buffer.from(`Date,Symbol,Close\n${line.repeat(Math.ceil(bytes / line.length))}`).subarray(0, bytes) }
+const chunksOf = (buf) => Array.from({ length: Math.ceil(buf.length / CHUNK_BYTES) }, (_, i) => buf.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES))
+
+test('chunked upload: a file of any size is stored in pieces - out of order, a repeated piece, resume, then complete', async () => {
+  const { base, store, close } = await start()
+  const whole = csvOfSize(2 * CHUNK_BYTES + 1000) // 3 chunks
+  const init = await json(base, 'POST', '/files/uploads', { fileName: 'participant_oi_17112026.csv', sizeBytes: whole.length, reportName: 'F&O - Participant-wise Open Interest' })
+  assert.equal(init.status, 201)
+  const { uploadId, chunkBytes, chunkCount } = await init.json()
+  assert.deepEqual([chunkBytes, chunkCount], [CHUNK_BYTES, 3])
+  const pieces = chunksOf(whole)
+  assert.equal((await putChunk(base, uploadId, 2, pieces[2])).status, 200, 'the last (short) chunk first')
+  assert.equal((await putChunk(base, uploadId, 0, pieces[0])).status, 200)
+  assert.equal((await putChunk(base, uploadId, 0, pieces[0])).status, 200, 'sending a chunk again is harmless')
+  const status = await (await json(base, 'GET', `/files/uploads/${uploadId}`)).json()
+  assert.deepEqual(status.received, [0, 2], 'a dropped connection can resume with chunk 1')
+  const early = await json(base, 'POST', `/files/uploads/${uploadId}/complete`)
+  assert.equal(early.status, 409)
+  assert.deepEqual((await early.json()).missing, [1])
+  assert.equal(store.files.size, 0, 'nothing shows up in the library until it is complete')
+  await putChunk(base, uploadId, 1, pieces[1])
+  const done = await json(base, 'POST', `/files/uploads/${uploadId}/complete`)
+  assert.equal(done.status, 201)
+  const body = await done.json()
+  assert.deepEqual([body.file.fileName, body.file.reportDate, body.file.sizeBytes, body.file.reportName], ['participant_oi_17112026.csv', '2026-11-17', whole.length, 'F&O - Participant-wise Open Interest'])
+  assert.ok(store.files.get(body.file.id).bytes.equals(whole), 'the stored bytes are exactly the file')
+  assert.equal(store.uploads.size, 0)
+  assert.match(store.extracts.get(body.file.id).text, /^Date,Symbol,Close/, 'the text the AI reads is saved with the file')
+  // The same file again (any chunking of the same bytes) is the same document.
+  const again = await json(base, 'POST', '/files/uploads', { fileName: 'participant_oi_17112026.csv', sizeBytes: whole.length })
+  const id2 = (await again.json()).uploadId
+  for (const [i, piece] of chunksOf(whole).entries()) await putChunk(base, id2, i, piece)
+  const dup = await (await json(base, 'POST', `/files/uploads/${id2}/complete`)).json()
+  assert.deepEqual([dup.duplicate, dup.file.id], [true, body.file.id])
+  assert.equal(store.files.size, 1)
+  assert.equal(store.uploads.size, 0, 'the duplicate upload was discarded')
+  close()
+})
+
+test('chunked upload: a file above the full-parse size is stored without being parsed, its text a preview of the first lines', async () => {
+  const { base, store, close } = await start()
+  const whole = csvOfSize(3 * CHUNK_BYTES + 5) // ~19.7 MB
+  const { uploadId } = await (await json(base, 'POST', '/files/uploads', { fileName: 'big_17112026.csv', sizeBytes: whole.length })).json()
+  for (const [i, piece] of chunksOf(whole).entries()) assert.equal((await putChunk(base, uploadId, i, piece)).status, 200)
+  const done = await json(base, 'POST', `/files/uploads/${uploadId}/complete`)
+  assert.equal(done.status, 201)
+  const { file } = await done.json()
+  assert.equal(file.sizeBytes, whole.length)
+  const extract = store.extracts.get(file.id)
+  assert.equal(extract.truncated, true)
+  assert.equal(extract.totalChars, whole.length)
+  assert.ok(extract.text.length < 305000)
+  close()
+})
+
+test('chunked upload: a one-chunk file has the same hash as POST /files, so it is found as a duplicate of it', async () => {
+  const { base, store, close } = await start()
+  const pdf = Buffer.from('%PDF-1.4 same bytes')
+  const first = await (await upload(base, 'FII 14-11-2025.pdf', pdf)).json()
+  const { uploadId } = await (await json(base, 'POST', '/files/uploads', { fileName: 'FII 14-11-2025.pdf', sizeBytes: pdf.length })).json()
+  await putChunk(base, uploadId, 0, pdf)
+  const done = await (await json(base, 'POST', `/files/uploads/${uploadId}/complete`)).json()
+  assert.deepEqual([done.duplicate, done.file.id], [true, first.file.id])
+  assert.equal(store.files.size, 1)
+  close()
+})
+
+test('chunked upload: refusals - bad start, wrong chunk size or number, a fake file, unknown or expired upload, an unreadable workbook', async () => {
+  const { base, store, close } = await start()
+  assert.equal((await json(base, 'POST', '/files/uploads', { fileName: 'x.exe', sizeBytes: 10 })).status, 400)
+  assert.equal((await json(base, 'POST', '/files/uploads', { fileName: 'a.csv', sizeBytes: 0 })).status, 400)
+  assert.equal((await json(base, 'POST', '/files/uploads', { fileName: 'a.csv', sizeBytes: '10' })).status, 400)
+  assert.equal((await json(base, 'POST', '/files/uploads', { fileName: 'a.csv', sizeBytes: 5e12 })).status, 201, 'no size limit')
+  const { uploadId } = await (await json(base, 'POST', '/files/uploads', { fileName: 'a.csv', sizeBytes: CHUNK_BYTES + 10 })).json()
+  assert.equal((await putChunk(base, uploadId, 0, Buffer.from('short'))).status, 400, 'a full chunk must be exactly chunkBytes')
+  assert.equal((await putChunk(base, uploadId, 2, Buffer.alloc(10))).status, 400, 'chunk number out of range')
+  assert.equal((await putChunk(base, uploadId, 'x', Buffer.alloc(10))).status, 400)
+  assert.equal((await fetch(`${base}/files/uploads/bad!/chunks/0`, { method: 'PUT', body: 'x' })).status, 400)
+  assert.equal((await fetch(`${base}/files/uploads/${'a'.repeat(20)}`)).status, 404)
+  const fake = await (await json(base, 'POST', '/files/uploads', { fileName: 'fake.pdf', sizeBytes: 20 })).json()
+  const sniffed = await putChunk(base, fake.uploadId, 0, Buffer.from('<html>not a pdf!!!!!'))
+  assert.equal(sniffed.status, 422)
+  assert.equal(store.uploads.has(fake.uploadId), false, 'a fake file is thrown away at its first chunk')
+  const old = await (await json(base, 'POST', '/files/uploads', { fileName: 'old.csv', sizeBytes: 5 })).json()
+  store.uploads.get(old.uploadId).expiresAt = new Date(Date.now() - 1000).toISOString()
+  assert.equal((await putChunk(base, old.uploadId, 0, Buffer.from('a,b\n1'))).status, 410)
+  const bad = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('garbage')])
+  const wb = await (await json(base, 'POST', '/files/uploads', { fileName: 'corrupt.xlsx', sizeBytes: bad.length })).json()
+  await putChunk(base, wb.uploadId, 0, bad)
+  const corrupt = await json(base, 'POST', `/files/uploads/${wb.uploadId}/complete`)
+  assert.equal(corrupt.status, 422)
+  assert.match((await corrupt.json()).error, /Could not read the spreadsheet/)
+  assert.equal(store.files.size, 0)
+  close()
+})
+
+test('POST /files saves the text the AI will read next to the file; a PDF has none', async () => {
+  const { base, store, close } = await start()
+  const csv = await (await upload(base, 'rates_17112026.csv', Buffer.from('Symbol,Lot\nVEDL,1150\n'))).json()
+  assert.deepEqual(store.extracts.get(csv.file.id), { text: 'Symbol,Lot\nVEDL,1150\n', truncated: false })
+  const pdf = await (await upload(base, 'r.pdf', Buffer.from('%PDF-1.4 x'))).json()
+  assert.equal(store.extracts.has(pdf.file.id), false)
   close()
 })

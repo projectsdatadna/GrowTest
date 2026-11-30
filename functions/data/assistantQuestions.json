@@ -243,7 +243,8 @@
   "report": "Option Chain",
   "question": "Is significant Call OI being added or unwound at important strikes?",
   "movement": "Resistance strengthening or weakening",
-  "signal": "Call writing or unwinding"
+  "signal": "Call writing or unwinding",
+  "group": "Signals to watch"
  },
  {
   "no": 36,
@@ -251,7 +252,8 @@
   "report": "Option Chain",
   "question": "Is significant Put OI being added or unwound at important strikes?",
   "movement": "Support strengthening or weakening",
-  "signal": "Put writing or unwinding"
+  "signal": "Put writing or unwinding",
+  "group": "Signals to watch"
  },
  {
   "no": 37,
@@ -259,7 +261,8 @@
   "report": "Option Chain",
   "question": "Are Call writers covering their positions while Put writers are building positions?",
   "movement": "Potential sharp upside",
-  "signal": "Bullish positioning shift"
+  "signal": "Bullish positioning shift",
+  "group": "Signals to watch"
  },
  {
   "no": 38,
@@ -267,7 +270,8 @@
   "report": "Option Chain",
   "question": "Are Put writers exiting while Call writers are adding positions?",
   "movement": "Potential sharp downside",
-  "signal": "Bearish positioning shift"
+  "signal": "Bearish positioning shift",
+  "group": "Signals to watch"
  },
  {
   "no": 39,
@@ -275,7 +279,8 @@
   "report": "Option Chain",
   "question": "Is there simultaneous increase in Call and Put OI at the same or nearby strikes?",
   "movement": "Potential volatility expansion or range formation",
-  "signal": "Straddle/strangle positioning"
+  "signal": "Straddle/strangle positioning",
+  "group": "Signals to watch"
  },
  {
   "no": 40,
@@ -283,7 +288,8 @@
   "report": "Option Chain",
   "question": "Is the underlying price moving towards a strike with significant OI concentration?",
   "movement": "Potential breakout, rejection or acceleration",
-  "signal": "Price approaching major OI zone"
+  "signal": "Price approaching major OI zone",
+  "group": "Signals to watch"
  },
  {
   "no": 41,
@@ -291,7 +297,8 @@
   "report": "Option Chain",
   "question": "Is Delta changing significantly across ATM and nearby strikes?",
   "movement": "Potential directional acceleration",
-  "signal": "Increasing directional sensitivity"
+  "signal": "Increasing directional sensitivity",
+  "group": "Signals to watch"
  },
  {
   "no": 42,
@@ -299,7 +306,8 @@
   "report": "Option Chain",
   "question": "Is Gamma increasing near ATM strikes?",
   "movement": "Potential sharp movement",
-  "signal": "Increasing sensitivity of Delta to price changes"
+  "signal": "Increasing sensitivity of Delta to price changes",
+  "group": "Signals to watch"
  },
  {
   "no": 43,
@@ -307,7 +315,8 @@
   "report": "Option Chain",
   "question": "Is IV increasing or decreasing across ATM and OTM options?",
   "movement": "Potential volatility expansion or cooling",
-  "signal": "Expansion or contraction of expected volatility"
+  "signal": "Expansion or contraction of expected volatility",
+  "group": "Signals to watch"
  },
  {
   "no": 44,
@@ -315,6 +324,189 @@
   "report": "Option Chain",
   "question": "Are Option LTP, OI, Delta, Gamma and IV giving conflicting signals?",
   "movement": "Potential reversal or false breakout",
-  "signal": "Positioning and directional divergence"
+  "signal": "Positioning and directional divergence",
+  "group": "Signals to watch"
+ },
+ {
+  "no": 45,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Give me a summarised interpretation of the entire Option Chain.",
+  "group": "Overall Interpretation"
+ },
+ {
+  "no": 46,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Explain the market situation in simple, layman's language.",
+  "group": "Overall Interpretation"
+ },
+ {
+  "no": 47,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Classify the overall sentiment as Bullish, Bearish or Sideways.",
+  "group": "Overall Interpretation"
+ },
+ {
+  "no": 48,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify whether Call writers or Put writers are dominating.",
+  "group": "Overall Interpretation"
+ },
+ {
+  "no": 49,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify the strongest support and resistance levels.",
+  "group": "Support & Resistance"
+ },
+ {
+  "no": 50,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify immediate support and resistance.",
+  "group": "Support & Resistance"
+ },
+ {
+  "no": 51,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Highlight levels where significant OI is concentrated.",
+  "group": "Support & Resistance"
+ },
+ {
+  "no": 52,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify potential breakout and breakdown levels.",
+  "group": "Support & Resistance"
+ },
+ {
+  "no": 53,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify significant Call writing and Put writing.",
+  "group": "OI Analysis"
+ },
+ {
+  "no": 54,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify Call unwinding and Put unwinding.",
+  "group": "OI Analysis"
+ },
+ {
+  "no": 55,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify short covering and long unwinding.",
+  "group": "OI Analysis"
+ },
+ {
+  "no": 56,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Highlight unusual OI changes and important strike activity.",
+  "group": "OI Analysis"
+ },
+ {
+  "no": 57,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Interpret Delta, Gamma, Theta, Vega and IV.",
+  "group": "Greeks Analysis"
+ },
+ {
+  "no": 58,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify which strikes show increasing directional sensitivity.",
+  "group": "Greeks Analysis"
+ },
+ {
+  "no": 59,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Explain whether Greeks confirm or contradict the OI interpretation.",
+  "group": "Greeks Analysis"
+ },
+ {
+  "no": 60,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Suggest the best possible trade based on the data.",
+  "group": "Trade Recommendation"
+ },
+ {
+  "no": 61,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Recommend CE or PE.",
+  "group": "Trade Recommendation"
+ },
+ {
+  "no": 62,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify the ideal strike price.",
+  "group": "Trade Recommendation"
+ },
+ {
+  "no": 63,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Recommend option buying or option selling.",
+  "group": "Trade Recommendation"
+ },
+ {
+  "no": 64,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Provide entry price/conditions, target and stop-loss where the available data supports them.",
+  "group": "Trade Recommendation"
+ },
+ {
+  "no": 65,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Explain the reasoning behind the trade.",
+  "group": "Trade Recommendation"
+ },
+ {
+  "no": 66,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Mention the conditions that invalidate the trade.",
+  "group": "Trade Recommendation"
+ },
+ {
+  "no": 67,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "What is the most likely market direction?",
+  "group": "Market Prediction"
+ },
+ {
+  "no": 68,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "What are the bullish and bearish scenarios?",
+  "group": "Market Prediction"
+ },
+ {
+  "no": 69,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Identify potential breakout, breakdown and reversal possibilities.",
+  "group": "Market Prediction"
+ },
+ {
+  "no": 70,
+  "topic": "Option Chain",
+  "report": "Option Chain",
+  "question": "Provide important price levels to monitor.",
+  "group": "Market Prediction"
  }
 ]

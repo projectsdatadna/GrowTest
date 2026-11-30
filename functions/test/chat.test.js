@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
 import ExcelJS from 'exceljs'
-import { chooseFilesByDate, chooseFilesByVersion, selectFilesForRequest, buildFileParts, buildMessages, runChat, sheetToText, ChatError, MAX_FILES_PER_REQUEST } from '../assistant/chatEngine.js'
+import { chooseFilesByDate, chooseFilesByVersion, selectFilesForRequest, buildFileParts, buildMessages, runChat, sheetToText, ChatError, MAX_AUTO_SELECTED_FILES, MAX_FILE_IDS_PER_REQUEST, PDF_BYTES_BUDGET, allocateChars, contextCharBudget, OPTION_CHAIN_MAX_TOKENS, MAX_ANSWER_TOKENS } from '../assistant/chatEngine.js'
+import { cutText, extractForModel, loadStoredText, WORKBOOK_PREVIEW_MAX_BYTES } from '../ingest/extract.js'
 import { validateChatRequest, registerChatRoutes } from '../chatRoutes.js'
 import { chatCompletion } from '../aiClient.js'
 import { buildOptionChainContext, formatOptionChainBlock, changeSinceSnapshot, validateChatContext, istEpoch, SNAPSHOT_TIMES } from '../assistant/optionChainContext.js'
@@ -26,18 +27,176 @@ test('dates -> files: one date, two dates, a range, "latest", a date with no fil
   assert.match(ids('on 14 Nov 2025 and 12 Nov 2025').note, /2025-11-12/)
   assert.deepEqual(ids('on 14 Nov 2025 and 12 Nov 2025').fileIds, ['fileaaaaaaaa2'])
   const many = Array.from({ length: 8 }, (_, i) => file(`filemany0000${i}`, `2025-11-0${i + 1}`))
-  assert.equal(chooseFilesByDate('between 1 Nov 2025 and 9 Nov 2025', many, { now: NOW }).fileIds.length, MAX_FILES_PER_REQUEST)
+  assert.equal(chooseFilesByDate('between 1 Nov 2025 and 9 Nov 2025', many, { now: NOW }).fileIds.length, MAX_AUTO_SELECTED_FILES)
 })
 
-test('file caps: most recent kept, oldest dropped, by count and by total size', () => {
-  const six = Array.from({ length: 6 }, (_, i) => file(`f${i}`, `2025-11-0${i + 1}`))
-  const a = selectFilesForRequest(six)
-  assert.deepEqual([a.included.map((x) => x.id), a.dropped.map((x) => x.id)], [['f1', 'f2', 'f3', 'f4', 'f5'], ['f0']])
+test('file selection: no count cap; only PDFs are held to the PDF byte budget, the most recently attached PDFs win', () => {
+  const ten = Array.from({ length: 10 }, (_, i) => file(`f${i}`, `2025-11-${String(i + 1).padStart(2, '0')}`))
+  const a = selectFilesForRequest(ten)
+  assert.deepEqual([a.included.length, a.dropped.length], [10, 0], 'ten files, none dropped for their number')
   const big = [file('b0', null, { sizeBytes: 12e6 }), file('b1', null, { sizeBytes: 9e6 }), file('b2', null, { sizeBytes: 9e6 })]
   const b = selectFilesForRequest(big)
   assert.deepEqual([b.included.map((x) => x.id), b.dropped.map((x) => x.id)], [['b1', 'b2'], ['b0']])
+  assert.equal(PDF_BYTES_BUDGET, 20 * 1024 * 1024)
+  const sheets = [file('s0', null, { kind: 'sheet', fileName: 'a.csv', sizeBytes: 500e6 }), file('s1', null, { kind: 'sheet', fileName: 'b.csv', sizeBytes: 500e6 })]
+  assert.deepEqual(selectFilesForRequest(sheets).dropped, [], 'a huge spreadsheet is never dropped for its bytes: it is cut to its share of the text budget')
 })
 
+test('allocateChars: equal shares; what a small file does not use goes to the others; nothing is lost or over-allocated', () => {
+  assert.deepEqual(allocateChars([100, 100], 1000), [100, 100])
+  assert.deepEqual(allocateChars([5000, 5000], 1000), [500, 500])
+  assert.deepEqual(allocateChars([100, 5000, 5000], 1000), [100, 450, 450])
+  assert.deepEqual(allocateChars([], 1000), [])
+  const out = allocateChars([10, 800, 900, 50], 1000)
+  assert.ok(out.reduce((x, y) => x + y, 0) <= 1000)
+  assert.deepEqual([out[0], out[3]], [10, 50])
+  assert.equal(contextCharBudget({}), 600000)
+  assert.equal(contextCharBudget({ ASSISTANT_CONTEXT_CHAR_BUDGET: '250000' }), 250000)
+  assert.equal(contextCharBudget({ ASSISTANT_CONTEXT_CHAR_BUDGET: 'abc' }), 600000)
+})
+
+test('cutText: whole text is kept; a longer one is cut on a line with the share that is read; an earlier cut keeps its real total', () => {
+  assert.deepEqual(cutText('a\nb', 100), { text: 'a\nb', truncated: false, coverage: 1 })
+  const lines = Array.from({ length: 100 }, (_, i) => `row ${i}`).join('\n')
+  const cut = cutText(lines, 200)
+  assert.equal(cut.truncated, true)
+  assert.ok(cut.coverage > 0 && cut.coverage < 0.5)
+  assert.match(cut.text, new RegExp(`only the first ${Math.round(cut.coverage * 100)}% of this file is included`))
+  const earlier = cutText('x'.repeat(100), 1000, { totalChars: 400 })
+  assert.deepEqual([earlier.truncated, earlier.coverage], [true, 0.25])
+  const fits = cutText('a\n[truncated - only the first 4000 rows of each sheet were read]', 1000)
+  assert.deepEqual([fits.truncated, fits.coverage], [true, null], 'a preview that fits is still a partial read, share unknown')
+  const preview = cutText(`${'y\n'.repeat(50)}[truncated - only the first 4000 rows of each sheet were read]`, 40)
+  assert.equal(preview.coverage, null)
+  assert.match(preview.text, /only the first part of this file is included/)
+})
+
+test('buildFileParts: spreadsheets share the character budget - a small file whole, big ones cut and reported with the share read', async () => {
+  const csv = (id) => file(id, null, { kind: 'sheet', fileName: `${id}.csv`, title: id })
+  const text = { small: 'a,b\n1,2\n', big1: Array.from({ length: 2000 }, (_, i) => `r${i},${i}`).join('\n'), big2: Array.from({ length: 2000 }, (_, i) => `q${i},${i}`).join('\n') }
+  const { parts, truncated, unreadable } = await buildFileParts([csv('small'), csv('big1'), csv('big2')], { getBytes: async () => Buffer.alloc(0), loadText: async (f) => ({ text: text[f.id], truncated: false }), charBudget: 4000 })
+  assert.deepEqual(unreadable, [])
+  assert.deepEqual(truncated.map((f) => f.id), ['big1', 'big2'])
+  assert.ok(truncated.every((f) => f.coverage > 0 && f.coverage < 0.2))
+  assert.equal(parts[1].text, text.small, 'the small file is complete')
+  const total = parts.filter((p, i) => i % 2 === 1).reduce((n, p) => n + p.text.length, 0)
+  assert.ok(total < 4000 + 3 * 200, `total ${total} stays near the budget`)
+  assert.match(parts[3].text, /\[truncated - only the first \d+% of this file is included/)
+})
+
+test('buildFileParts: a file the AI cannot read is listed with the reason and the model is told not to guess', async () => {
+  const f = file('u1', null, { kind: 'sheet', fileName: 'huge.xlsx', title: 'Huge' })
+  const { parts, unreadable } = await buildFileParts([f], { getBytes: async () => Buffer.alloc(0), loadText: async () => ({ unavailable: 'too large - save it as CSV' }) })
+  assert.deepEqual(unreadable.map((x) => [x.id, x.reason]), [['u1', 'too large - save it as CSV']])
+  assert.match(parts[1].text, /stored but its contents could not be read.*too large - save it as CSV.*do not guess/)
+})
+
+test('runChat: eight files in one question all reach the model (no count cap); notes name what was cut or unreadable', async () => {
+  const lib = Array.from({ length: 8 }, (_, i) => file(`filemany0000${i}`, `2025-10-0${i + 1}`, { kind: 'sheet', fileName: `m${i}.csv`, title: `Many ${i}` }))
+  const bigText = Array.from({ length: 5000 }, (_, i) => `row${i},${i}`).join('\n')
+  const { deps, state } = fakeDeps({ files: { list: async () => lib, getBytes: async () => Buffer.alloc(0), getText: async (f) => (f.id === 'filemany00007' ? { unavailable: 'too big' } : { text: f.id === 'filemany00000' ? bigText : 'a,b\n1,2', truncated: false }) } })
+  const r = await runChat({ message: 'summarise them', fileIds: lib.map((f) => f.id) }, deps)
+  assert.equal(r.files.length, 8)
+  assert.deepEqual(r.dropped, [])
+  assert.deepEqual(r.unreadable.map((f) => f.id), ['filemany00007'])
+  assert.deepEqual(r.truncated, [])
+  assert.equal(state.calls[0][1].content.filter((p) => p.text?.startsWith('File ')).length, 8)
+  assert.match(state.calls[0].at(-1).content, /could not be read: "Many 7" \(too big\)/)
+  assert.equal(r.newlyAttached.length, 8)
+})
+
+test('runChat: a question over the budget says which files are partly read (coverage) in the note and the response', async () => {
+  const lib = [file('filebig000001', null, { kind: 'sheet', fileName: 'a.csv', title: 'Big A' }), file('filebig000002', null, { kind: 'sheet', fileName: 'b.csv', title: 'Big B' })]
+  const text = Array.from({ length: 4000 }, (_, i) => `row${i},${i}`).join('\n')
+  const { deps, state } = fakeDeps({ files: { list: async () => lib, getBytes: async () => Buffer.alloc(0), getText: async () => ({ text, truncated: true, totalChars: text.length * 4 }) } })
+  process.env.ASSISTANT_CONTEXT_CHAR_BUDGET = '20000'
+  try {
+    const r = await runChat({ message: 'x', fileIds: lib.map((f) => f.id) }, deps)
+    assert.deepEqual(r.truncated.map((f) => f.id), ['filebig000001', 'filebig000002'])
+    assert.ok(r.truncated.every((f) => f.coverage > 0 && f.coverage < 0.1))
+    assert.match(state.calls[0].at(-1).content, /only part of each was included: "Big A" \(about \d+% read\), "Big B"/)
+  } finally {
+    delete process.env.ASSISTANT_CONTEXT_CHAR_BUDGET
+  }
+})
+
+test('runChat: answer length - option chain questions get more room, and a cut-off answer is flagged in the text and the response', async () => {
+  const seen = []
+  const { deps } = fakeDeps({ chat: async (m, options) => { seen.push(options.maxTokens); return { message: { content: 'Partial answer' }, finishReason: 'length', usage: null } }, optionChain: async () => 'OPTION CHAIN DATA' })
+  const oc = await runChat({ message: 'Trade recommendation', optionChain: { symbol: 'NIFTY', expiryDate: '2026-12-01' } }, deps)
+  assert.equal(seen[0], OPTION_CHAIN_MAX_TOKENS)
+  assert.equal(oc.answerCutOff, true)
+  assert.match(oc.answer, /^Partial answer\n\n\(The answer was cut off/)
+  const plain = await runChat({ message: 'hello' }, deps)
+  assert.equal(seen[1], MAX_ANSWER_TOKENS)
+  const done = fakeDeps({ chat: async () => ({ message: { content: 'Whole answer' }, finishReason: 'stop' }) })
+  const ok = await runChat({ message: 'hello' }, done.deps)
+  assert.deepEqual([ok.answer, ok.answerCutOff, plain.answerCutOff], ['Whole answer', false, true])
+})
+
+test('extractForModel: PDFs have none; small sheets are converted; a huge CSV is a preview of its first lines; oversize JSON / workbooks are "unavailable" with advice', async () => {
+  assert.equal(await extractForModel({ fileName: 'a.pdf', sizeBytes: 5 }, {}), null)
+  const small = await extractForModel({ fileName: 'a.csv', sizeBytes: 12 }, { getBytes: async () => Buffer.from('a,b\n1,2\n') })
+  assert.deepEqual(small, { text: 'a,b\n1,2\n', truncated: false })
+  const prefixCalls = []
+  const lines = Array.from({ length: 200000 }, (_, i) => `2026-11-23,SYM${i},${i}.5`).join('\n')
+  const head = Buffer.from(lines).subarray(0, 1200000)
+  const huge = await extractForModel({ fileName: 'big.csv', sizeBytes: 500 * 1024 * 1024 }, { getBytes: async () => { throw new Error('must not load the whole file') }, readPrefix: async (n) => { prefixCalls.push(n); return head } })
+  assert.deepEqual(prefixCalls, [1200000])
+  assert.equal(huge.truncated, true)
+  assert.equal(huge.totalChars, 500 * 1024 * 1024)
+  assert.ok(huge.text.length < 305000 && /\[truncated/.test(huge.text))
+  assert.ok(huge.text.split('\n[truncated')[0].split('\n').every((l) => l.split(',').length === 3), 'cut on a whole line')
+  const json = await extractForModel({ fileName: 'x.json', sizeBytes: 100 * 1024 * 1024 }, { getBytes: async () => Buffer.alloc(0) })
+  assert.match(json.unavailable, /upload it as CSV/)
+  const wb = await extractForModel({ fileName: 'x.xlsx', sizeBytes: WORKBOOK_PREVIEW_MAX_BYTES + 1 }, { getBytes: async () => { throw new Error('not loaded') } })
+  assert.match(wb.unavailable, /save it as CSV/)
+  const broken = await extractForModel({ fileName: 'x.xlsx', sizeBytes: 100 }, { getBytes: async () => { throw new Error('boom') } })
+  assert.match(broken.unavailable, /could not be read/)
+})
+
+test('extractForModel: a big workbook is previewed (first rows of each sheet) without a full parse', async () => {
+  const SheetJS = await import('xlsx')
+  const rows = [['Symbol', 'Close'], ...Array.from({ length: 6000 }, (_, i) => [`S${i}`, i])]
+  const wb = SheetJS.utils.book_new()
+  SheetJS.utils.book_append_sheet(wb, SheetJS.utils.aoa_to_sheet(rows), 'Data')
+  const bytes = Buffer.from(SheetJS.write(wb, { type: 'buffer', bookType: 'xlsx' }))
+  const preview = await extractForModel({ fileName: 'big.xlsx', sizeBytes: 20 * 1024 * 1024 }, { getBytes: async () => bytes })
+  assert.equal(preview.truncated, true)
+  assert.match(preview.text, /only the first 4000 rows of each sheet were read/)
+  assert.match(preview.text, /\| S1 \| 1 \|/)
+  assert.ok(!/\| S5000 \|/.test(preview.text))
+})
+
+test('loadStoredText: the saved extract is used; a file stored before extracts existed is converted once and saved; a failed save is harmless', async () => {
+  const f = { id: 'fileaaaaaaaa1', fileName: 'a.csv', sizeBytes: 9, title: 'A' }
+  let reads = 0
+  const saved = new Map()
+  const store = { getFileBytes: async () => { reads += 1; return Buffer.from('a,b\n1,2\n') }, getExtract: async (id) => saved.get(id) ?? null, saveExtract: async (id, e) => { saved.set(id, e) } }
+  assert.equal((await loadStoredText(store, f)).text, 'a,b\n1,2\n')
+  assert.equal((await loadStoredText(store, f)).text, 'a,b\n1,2\n')
+  assert.equal(reads, 1, 'second question reads the saved text, not the file')
+  const failing = { getFileBytes: async () => Buffer.from('x,y\n'), getExtract: async () => null, saveExtract: async () => { throw new Error('quota') } }
+  assert.equal((await loadStoredText(failing, { ...f, id: 'fileaaaaaaaa2' })).text, 'x,y\n')
+})
+
+test('option chain: Theta and Vega changes are included and the block explains its fields and the strike window', () => {
+  const strike = (oi, theta, vega) => ({ strike: 100, ce: { ltp: 1, oi, iv: 10, delta: 0.5, gamma: 0.1, theta, vega, rho: 0 }, pe: null })
+  const changes = changeSinceSnapshot({ underlyingLtp: 100, strikes: [strike(10, -1, 2)] }, { underlyingLtp: 100, strikes: [strike(10, -1.5, 2.5)] })
+  assert.deepEqual(changes.map((c) => [c.metric, c.diff]).sort(), [['Theta', -0.5], ['Vega', 0.5]])
+  const block = formatOptionChainBlock({ symbol: 'NIFTY', expiryDate: '2026-12-01', spot: 100, strikes: [], fetchedAt: 'now' })
+  assert.match(block, /ltp = last price, oi = open interest, iv = implied volatility, delta, gamma, theta, vega/)
+  assert.match(block, /a level outside that window is not visible/)
+})
+
+test('prompt: an option chain turn may derive trade levels from the data (with the figures and invalidation), and states the strike window', () => {
+  const p = systemPrompt({ hasOptionChain: true, hasFiles: false })
+  assert.match(p, /trade recommendation.*you MAY derive the levels/)
+  assert.match(p, /conditions that would invalidate the trade/)
+  assert.match(p, /not financial advice/)
+  assert.match(p, /ATM \+\/- 10/)
+  assert.doesNotMatch(systemPrompt({ hasFiles: true }), /trade recommendation/)
+})
 test('file parts: a label then the PDF as a base64 file part; a sheet as markdown text', async () => {
   const workbook = new ExcelJS.Workbook()
   workbook.addWorksheet('Rates').addRows([['Symbol', 'Lot'], ['VEDL', 1150]])
@@ -178,8 +337,10 @@ test('chat request validation', () => {
   assert.match(validateChatRequest({}).error, /Type a question/)
   assert.match(validateChatRequest({ message: 'x'.repeat(4001) }).error, /longer/)
   assert.match(validateChatRequest({ message: 'x', conversationId: 'bad id' }).error, /conversation id/)
-  assert.match(validateChatRequest({ message: 'x', fileIds: ['bad id'] }).error, /Attach up to/)
-  assert.match(validateChatRequest({ message: 'x', fileIds: Array.from({ length: 6 }, (_, i) => `file00000000${i}`) }).error, /Attach up to 5/)
+  assert.match(validateChatRequest({ message: 'x', fileIds: ['bad id'] }).error, /Invalid file id/)
+  const many = Array.from({ length: 40 }, (_, i) => `file${String(i).padStart(9, '0')}`)
+  assert.equal(validateChatRequest({ message: 'x', fileIds: many }).value.fileIds.length, 40, 'there is no 5-file limit')
+  assert.match(validateChatRequest({ message: 'x', fileIds: Array.from({ length: MAX_FILE_IDS_PER_REQUEST + 1 }, (_, i) => `file${String(i).padStart(9, '0')}`) }).error, /Too many files/)
   assert.deepEqual(validateChatRequest({ message: ' hi ', fileIds: ['fileaaaaaaaa1', 'fileaaaaaaaa1'] }).value, { message: 'hi', conversationId: null, fileIds: ['fileaaaaaaaa1'] })
 })
 

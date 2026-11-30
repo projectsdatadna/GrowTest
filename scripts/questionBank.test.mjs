@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { insertQuestion, findReports, findQuestions, pickedContext, pickedOptionChain, optionChainProblem, reportQuestionProblem, filesLeft, basisNote, MAX_FILES_PER_QUESTION, chipLabel, compareLabel, NO_COMPARISON, dateLabel, filesForReport, reportTopics, MAX_MESSAGE_CHARS } from '../src/components/assistant/questionBank.js'
+import { insertQuestion, groupQuestions, joinGroup, findReports, findQuestions, pickedContext, pickedOptionChain, optionChainProblem, reportQuestionProblem, basisNote, chipLabel, compareLabel, NO_COMPARISON, dateLabel, filesForReport, reportTopics, MAX_MESSAGE_CHARS } from '../src/components/assistant/questionBank.js'
 
 const topics = [
   { topic: 'A', reports: [{ report: 'R1', questions: [{ id: 'q01', text: 'one' }] }, { report: 'R2', questions: [{ id: 'q02', text: 'two' }] }] },
@@ -88,11 +88,6 @@ test('reportQuestionProblem: a question needs at least one finished file and no 
   assert.equal(reportQuestionProblem({ files: [{ status: 'ready' }, { status: 'error' }, { status: 'ready' }], wordLimit: '' }), '', 'several files, one failed: the ready ones go')
 })
 
-test('filesLeft: the next question takes 5 files minus the ones already waiting', () => {
-  assert.deepEqual([filesLeft(0), filesLeft(2), filesLeft(5), filesLeft(9), filesLeft(undefined)], [5, 3, 0, 0, 5])
-  assert.equal(MAX_FILES_PER_QUESTION, 5)
-})
-
 test('basisNote: what an answer was based on', () => {
   assert.equal(basisNote(null, 2), '')
   assert.equal(basisNote({ symbol: 'NIFTY', asOf: { date: '2026-11-27', time: '10:15' }, carriedOver: false }, 0), 'Based on the option chain: NIFTY · saved 27 Nov 2026 10:15 IST · no files used')
@@ -107,4 +102,16 @@ test('"No comparison" is passed through and shown on the chip', () => {
   assert.deepEqual(oc, { symbol: 'NIFTY', asOf: { date: '2026-11-24', time: '10:15' }, compareWith: 'none' })
   assert.equal(chipLabel(oc), 'NIFTY · saved 24 Nov 2026 10:15 IST · no comparison')
   assert.equal(chipLabel({ symbol: 'NIFTY', expiryDate: '2026-12-01', compareWith: 'none' }), 'NIFTY · live · expiry 2026-12-01 · no comparison')
+})
+
+test('groupQuestions: consecutive questions with the same group together; no groups at all gives []', () => {
+  const qs = [{ id: 'a', text: '1', group: 'G1' }, { id: 'b', text: '2', group: 'G1' }, { id: 'c', text: '3', group: 'G2' }]
+  assert.deepEqual(groupQuestions(qs).map((g) => [g.group, g.questions.length]), [['G1', 2], ['G2', 1]])
+  assert.deepEqual(groupQuestions([{ id: 'a', text: '1' }]), [])
+  assert.deepEqual(groupQuestions(null), [])
+})
+
+test('joinGroup: one bulleted message for a whole group', () => {
+  assert.equal(joinGroup('Trade Recommendation', [{ text: 'Recommend CE or PE.' }, { text: 'Identify the ideal strike price.' }]), 'Trade Recommendation:\n- Recommend CE or PE.\n- Identify the ideal strike price.')
+  assert.equal(joinGroup('', [{ text: 'x' }]), '- x')
 })

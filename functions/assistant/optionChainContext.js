@@ -16,7 +16,7 @@ const SYMBOL = /^[A-Z0-9&-]{1,30}$/
 const EXPIRY = /^\d{4}-\d{2}-\d{2}$/
 export const WORD_LIMIT_RANGE = [20, 1000]
 const TIME = /^\d{2}:\d{2}$/
-const DIFF_METRICS = new Set(['OI', 'LTP', 'IV', 'Delta', 'Gamma'])
+const DIFF_METRICS = new Set(['OI', 'LTP', 'IV', 'Delta', 'Gamma', 'Theta', 'Vega'])
 const DIFF_STRIKES_EACH_SIDE = 5
 
 // The 26 snapshot times of a trading day: 09:15, 09:30 ... 15:30 IST.
@@ -81,7 +81,7 @@ const istLabel = (tick) => `${new Date((tick + 19800) * 1000).toISOString().slic
 
 /** The text block the model sees. `savedAt` ("2026-11-27 10:15 IST") marks a saved snapshot, otherwise the chain is live. */
 export function formatOptionChainBlock({ symbol, expiryDate, spot, strikes, fetchedAt, savedAt, previous, changes, compareLabel, noComparison = false }) {
-  const columns = `ATM +/- ${DEFAULT_VIEW_STRIKES_EACH_SIDE} strikes; ce = call, pe = put; oi = open interest, iv = implied volatility.`
+  const columns = `Only the ${DEFAULT_VIEW_STRIKES_EACH_SIDE} strikes below and above the at-the-money strike are listed (ATM +/- ${DEFAULT_VIEW_STRIKES_EACH_SIDE}), so a level outside that window is not visible. Per strike: ce = call, pe = put; per leg: ltp = last price, oi = open interest, iv = implied volatility, delta, gamma, theta, vega (rho when present).`
   const lines = [
     savedAt
       ? `OPTION CHAIN DATA (saved 15-minute snapshot of ${savedAt}, not live) - ${symbol}, expiry ${expiryDate}. Underlying price at that time ${spot}. ${columns} Volume is not stored in saved snapshots.`
