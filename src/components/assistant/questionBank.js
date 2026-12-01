@@ -87,6 +87,16 @@ export function chipLabel(optionChain) {
 /** The topics for the report popup: everything except Option Chain, which has its own popup. */
 export const reportTopics = (topics) => (topics ?? []).filter((t) => t.topic !== OPTION_CHAIN_TOPIC)
 
+/** Questions matching a search: every whitespace-separated term must appear (any case) in the text, signal or movement. An empty search keeps all. */
+export function filterQuestions(questions, query) {
+  const terms = String(query || '').toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length) return questions ?? []
+  return (questions ?? []).filter((q) => {
+    const haystack = [q.text, q.signal, q.movement].filter(Boolean).join(' ').toLowerCase()
+    return terms.every((t) => haystack.includes(t))
+  })
+}
+
 /** Stored files split into those uploaded for this NSE report and all the others (order kept). */
 export function filesForReport(files, report) {
   const list = files ?? []

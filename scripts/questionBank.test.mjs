@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { insertQuestion, groupQuestions, joinGroup, findReports, findQuestions, pickedContext, pickedOptionChain, optionChainProblem, reportQuestionProblem, basisNote, chipLabel, compareLabel, NO_COMPARISON, dateLabel, filesForReport, reportTopics, MAX_MESSAGE_CHARS } from '../src/components/assistant/questionBank.js'
+import { insertQuestion, groupQuestions, joinGroup, findReports, findQuestions, pickedContext, pickedOptionChain, optionChainProblem, reportQuestionProblem, basisNote, chipLabel, compareLabel, NO_COMPARISON, dateLabel, filesForReport, reportTopics, filterQuestions, MAX_MESSAGE_CHARS } from '../src/components/assistant/questionBank.js'
 
 const topics = [
   { topic: 'A', reports: [{ report: 'R1', questions: [{ id: 'q01', text: 'one' }] }, { report: 'R2', questions: [{ id: 'q02', text: 'two' }] }] },
@@ -114,4 +114,18 @@ test('groupQuestions: consecutive questions with the same group together; no gro
 test('joinGroup: one bulleted message for a whole group', () => {
   assert.equal(joinGroup('Trade Recommendation', [{ text: 'Recommend CE or PE.' }, { text: 'Identify the ideal strike price.' }]), 'Trade Recommendation:\n- Recommend CE or PE.\n- Identify the ideal strike price.')
   assert.equal(joinGroup('', [{ text: 'x' }]), '- x')
+})
+
+test('filterQuestions: every term must match (any case) in text, signal or movement; empty keeps all', () => {
+  const qs = [
+    { id: 'a', text: 'Which sectors saw the biggest FII selling?', signal: 'Bearish', movement: 'Down' },
+    { id: 'b', text: 'Show delivery percentage trends', movement: 'Up' },
+  ]
+  assert.equal(filterQuestions(qs, '').length, 2)
+  assert.equal(filterQuestions(qs, '   ').length, 2)
+  assert.deepEqual(filterQuestions(qs, 'FII SELLING').map((q) => q.id), ['a'])
+  assert.deepEqual(filterQuestions(qs, 'bearish').map((q) => q.id), ['a'])
+  assert.deepEqual(filterQuestions(qs, 'up delivery').map((q) => q.id), ['b'])
+  assert.deepEqual(filterQuestions(qs, 'fii delivery'), [])
+  assert.deepEqual(filterQuestions(null, 'x'), [])
 })

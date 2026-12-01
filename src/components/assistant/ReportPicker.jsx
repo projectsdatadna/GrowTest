@@ -9,7 +9,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getQuestionBank, listFiles, uploadFile, updateFile, errorText, UPLOAD_EXTENSIONS, UPLOAD_ACCEPT } from '../../services/api'
 import Spinner from '../Spinner'
 import { PickerShell, Field, fieldClass, LoadState, QuestionList } from './pickerParts'
-import { findReports, findQuestions, reportTopics, filesForReport, reportQuestionProblem, pickedContext, WORD_LIMIT_RANGE } from './questionBank'
+import SearchSelect from './SearchSelect'
+import { findReports, findQuestions, filterQuestions, reportTopics, filesForReport, reportQuestionProblem, pickedContext, WORD_LIMIT_RANGE } from './questionBank'
 
 const extensionOf = (name) => (/\.([A-Za-z0-9]+)$/.exec(name)?.[1] || '').toLowerCase()
 const formatSize = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
@@ -36,6 +37,7 @@ export default function ReportPicker({ onPick, onClose }) {
   const [reportDate, setReportDate] = useState('')
   const [wordLimit, setWordLimit] = useState('')
   const [problem, setProblem] = useState('')
+  const [search, setSearch] = useState('')
   const inputRef = useRef(null)
 
   const load = useCallback(() => {
@@ -51,13 +53,21 @@ export default function ReportPicker({ onPick, onClose }) {
   const topicList = useMemo(() => reportTopics(topics), [topics])
   const reports = useMemo(() => findReports(topicList, topic), [topicList, topic])
   const questions = useMemo(() => findQuestions(topicList, topic, report), [topicList, topic, report])
+  const shown = useMemo(() => filterQuestions(questions, search), [questions, search])
   const { matching, others } = useMemo(() => filesForReport(stored, report), [stored, report])
 
   const chooseTopic = (value) => {
     setTopic(value)
     setProblem('')
+    setSearch('')
     const list = findReports(topicList, value)
     setReport(list.length === 1 ? list[0].report : '') // a topic with one report needs no second choice
+  }
+
+  const chooseReport = (value) => {
+    setReport(value)
+    setProblem('')
+    setSearch('')
   }
 
   const patch = (key, fields) => setFiles((list) => list.map((f) => (f.key === key ? { ...f, ...fields } : f)))
@@ -106,16 +116,10 @@ export default function ReportPicker({ onPick, onClose }) {
         <>
           <div className="grid gap-md sm:grid-cols-2">
             <Field label="Topic">
-              <select value={topic} onChange={(e) => chooseTopic(e.target.value)} className={fieldClass} aria-label="Topic">
-                <option value="">Select a topic</option>
-                {topicList.map((t) => <option key={t.topic} value={t.topic}>{t.topic}</option>)}
-              </select>
+              <SearchSelect options={topicList.map((t) => t.topic)} value={topic} onChange={chooseTopic} placeholder="Select or type a topic" ariaLabel="Topic" />
             </Field>
             <Field label="Exact NSE report name">
-              <select value={report} onChange={(e) => { setReport(e.target.value); setProblem('') }} disabled={!topic} className={fieldClass} aria-label="Exact NSE report name">
-                <option value="">{topic ? 'Select a report' : 'Select a topic first'}</option>
-                {reports.map((r) => <option key={r.report} value={r.report}>{r.report}</option>)}
-              </select>
+              <SearchSelect options={reports.map((r) => r.report)} value={report} onChange={chooseReport} isDisabled={!topic} placeholder={topic ? 'Select or type a report' : 'Select a topic first'} ariaLabel="Exact NSE report name" />
             </Field>
           </div>
 
@@ -177,7 +181,13 @@ export default function ReportPicker({ onPick, onClose }) {
             </div>
           )}
 
-          <QuestionList questions={report ? questions : null} onPick={pick} emptyText={topic ? 'Select a report to see its questions.' : 'Select a topic and a report to see the questions.'} problem={problem} />
+          {report && questions.length > 1 && (
+            <Field label="Search questions" hint={search.trim() ? `${shown.length} of ${questions.length} questions` : undefined}>
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Type to filter the questions" className={fieldClass} aria-label="Search questions" />
+            </Field>
+          )}
+          <QuestionList questions={report ? shown : null} onPick={pick} emptyText={topic ? 'Select a report to see its questions.' : 'Select a topic and a report to see the questions.'} problem={problem} />
+          {report && questions.length > 0 && shown.length === 0 && <p className="text-sm text-on-surface-variant">No questions match “{search.trim()}”.</p>}
         </>
       )}
     </PickerShell>
