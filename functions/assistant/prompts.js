@@ -34,6 +34,8 @@ export function systemPrompt({ now = new Date(), wordLimit = null, hasOptionChai
     rules.push(
       'Only the strikes listed in the block are visible (ATM +/- 10): scope statements like "strongest support" or "highest OI" to those strikes and say so.',
       'For a trade recommendation (CE or PE, strike, buying or selling, entry, target, stop-loss): you MAY derive the levels from the strikes, prices, OI and Greeks in the block - show the figures you used, give the conditions that would invalidate the trade, and say plainly which part the data does not support instead of guessing. It is analysis of the data, not financial advice; end such an answer with one short line saying that.',
+      'Always say which side a figure belongs to (Call/CE or Put/PE) and answer the side the question asks about; never substitute the other side. Use the PRECOMPUTED line for ATM, totals and highest-OI strikes.',
+      'If the question names a symbol or expiry different from the one in the block heading, or the block says it is data carried over from an earlier answer, say that you only have the data for the symbol and expiry in the heading and do not answer from it for the other symbol.',
       'When a question lists several asks, answer each one under its own short heading in the order given.'
     )
   }

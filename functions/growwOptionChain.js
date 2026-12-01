@@ -50,6 +50,13 @@ export async function fetchFilteredOptionChain({ exchange, underlying_symbol, ex
     throw err
   }
 
+  // Groww answers 200 with an empty strikes map for an expiry it does not list: that is "no chain", not a range problem.
+  if (Object.keys(optionChainData.strikes).length === 0) {
+    const err = new Error(`No option chain for ${underlying_symbol} with expiry ${expiry_date}`)
+    err.details = { error: 'No option chain for this expiry', message: err.message, status_code: 404 }
+    throw err
+  }
+
   const minimum_calculated_value = (underlying_ltp - pointsRange).toFixed(2)
   const maximum_calculated_value = (underlying_ltp + pointsRange).toFixed(2)
 
@@ -63,10 +70,9 @@ export async function fetchFilteredOptionChain({ exchange, underlying_symbol, ex
 
   const sortedFilteredStrikes = {}
   Object.keys(filteredStrikes)
-    .map(parseFloat)
-    .sort((a, b) => a - b)
-    .forEach((strike) => {
-      sortedFilteredStrikes[strike.toString()] = filteredStrikes[strike.toString()]
+    .sort((a, b) => parseFloat(a) - parseFloat(b))
+    .forEach((key) => {
+      sortedFilteredStrikes[key] = filteredStrikes[key] // keep Groww's own key ("2650.0" stays "2650.0")
     })
 
   if (Object.keys(sortedFilteredStrikes).length === 0) {

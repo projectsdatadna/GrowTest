@@ -25,6 +25,11 @@ export const MAX_AUTO_SELECTED_FILES = 5
 const HISTORY_MESSAGES = 10
 export const MAX_ANSWER_TOKENS = 1500
 export const OPTION_CHAIN_MAX_TOKENS = 2500
+/** Label put in front of an option chain block carried over from an earlier answer, so the model knows whose data it is. */
+const inheritedNotice = (chosen) => {
+  const which = chosen?.symbol ? `${chosen.symbol}${chosen.expiryDate ? ` expiry ${chosen.expiryDate}` : ''}` : 'the symbol in the heading below'
+  return `NOTE: this option chain data is carried over from an EARLIER answer and was not fetched for this question. It is for ${which} only. If the question is about another symbol or expiry, say you do not have that data.`
+}
 const CUT_OFF_NOTE = '(The answer was cut off because it hit the length limit - ask me to continue, or ask for fewer points at a time.)'
 export { sheetToText }
 
@@ -263,7 +268,7 @@ export async function runChat({ conversationId, message, fileIds = [], optionCha
   const truncatedNote = truncated.length ? `These files are longer than the model can read in one question, so only part of each was included: ${truncated.map((f) => `"${f.title}" (${coverageText(f.coverage)})`).join(', ')}. Say so if the answer might depend on the rest.` : null
   const unreadableNote = unreadable.length ? `These files could not be read: ${unreadable.map((f) => `"${f.title}" (${f.reason})`).join('; ')}. Tell the user.` : null
   // Fetched after the cheap checks above, so a bad conversation or file id never costs a Groww call.
-  const optionChainBlock = optionChain ? await deps.optionChain(optionChain, now) : inherited ? inherited.optionChainBlock : null
+  const optionChainBlock = optionChain ? await deps.optionChain(optionChain, now) : inherited ? `${inheritedNotice(inherited.optionChain)}\n${inherited.optionChainBlock}` : null
   const optionChainUsed = optionChain ?? (inherited ? inherited.optionChain ?? null : null)
   const notes = [optionChainMode ? null : auto.note, droppedNote, unreadableNote, truncatedNote].filter(Boolean).join(' ') || null
   const messages = buildMessages({ now, parts, history, message, note: notes, optionChain: optionChainBlock, wordLimit })
@@ -279,7 +284,7 @@ export async function runChat({ conversationId, message, fileIds = [], optionCha
   if (attached.length !== (conversation.fileIds ?? []).length || attached.some((id) => !(conversation.fileIds ?? []).includes(id))) await deps.conversations.setFiles(conversation.id, attached)
   await deps.conversations.appendMessages(conversation.id, [
     // The option chain data the answer used is saved with the question, so a follow-up can use the same data.
-    { role: 'user', content: message, fileIds: inherited ? requestIds : thisTurn, ...(optionChainBlock ? { optionChain: optionChainUsed, optionChainBlock } : {}) },
+    { role: 'user', content: message, fileIds: inherited ? requestIds : thisTurn, ...(optionChainBlock ? { optionChain: optionChainUsed, optionChainBlock: inherited ? inherited.optionChainBlock : optionChainBlock } : {}) },
     { role: 'assistant', content: answer, usage: reply.usage ?? null },
   ])
   await deps.logUsage?.({ feature: 'file_chat', usage: reply.usage, metadata: { conversationId: conversation.id, files: included.length } })

@@ -77,6 +77,18 @@ export function changeSinceSnapshot(previous, current) {
     .map(({ strike, side, metric, prev, curr, diff, pct }) => ({ strike, side, metric, prev, curr, diff, pct }))
 }
 
+const sum = (rows, side) => rows.reduce((t, r) => t + (r[side]?.oi ?? 0), 0)
+const topOi = (rows, side) => rows.filter((r) => r[side]?.oi != null).sort((a, b) => b[side].oi - a[side].oi).slice(0, 3).map((r) => `${r.strike} (${r[side].oi})`)
+
+/** Facts the model would otherwise derive from raw JSON: ATM, strike step, OI totals and top OI strikes per side. */
+export function summarizeChain(strikes, spot) {
+  if (!strikes?.length) return null
+  const atm = strikes.reduce((best, r) => (Math.abs(r.strike - spot) < Math.abs(best.strike - spot) ? r : best)).strike
+  const gaps = strikes.slice(1).map((r, i) => r.strike - strikes[i].strike).filter((g) => g > 0)
+  const step = gaps.length ? Math.min(...gaps) : null
+  return `PRECOMPUTED FROM THE LISTED STRIKES (use these, do not recalculate): ATM strike ${atm}${step ? `, strike step ${step}` : ''}. Total Call (CE) OI ${sum(strikes, 'ce')}, total Put (PE) OI ${sum(strikes, 'pe')}. Highest Call (CE) OI strikes: ${topOi(strikes, 'ce').join(', ') || 'n/a'}. Highest Put (PE) OI strikes: ${topOi(strikes, 'pe').join(', ') || 'n/a'}.`
+}
+
 const istLabel = (tick) => `${new Date((tick + 19800) * 1000).toISOString().slice(0, 16).replace('T', ' ')} IST`
 
 /** The text block the model sees. `savedAt` ("2026-11-27 10:15 IST") marks a saved snapshot, otherwise the chain is live. */
@@ -87,10 +99,11 @@ export function formatOptionChainBlock({ symbol, expiryDate, spot, strikes, fetc
       ? `OPTION CHAIN DATA (saved 15-minute snapshot of ${savedAt}, not live) - ${symbol}, expiry ${expiryDate}. Underlying price at that time ${spot}. ${columns} Volume is not stored in saved snapshots.`
       : `OPTION CHAIN DATA (Groww) - ${symbol}, expiry ${expiryDate}, fetched ${fetchedAt} (UTC). Underlying last price ${spot}. ${columns} When the market is closed these are the last available values.`,
     JSON.stringify(strikes),
-  ]
+    summarizeChain(strikes, spot),
+  ].filter(Boolean)
   if (changes) {
     lines.push(
-      `CHANGE SINCE THE STORED SNAPSHOT of ${istLabel(previous.tick)} (underlying was ${previous.underlyingLtp})${compareLabel ? `, the snapshot about ${compareLabel} earlier` : ''}, near the money, only values that changed:`,
+      `CHANGE SINCE THE STORED SNAPSHOT of ${istLabel(previous.tick)} (underlying was ${previous.underlyingLtp})${compareLabel ? `, the snapshot about ${compareLabel} earlier` : ''}, near the money, only values that changed. Each row is one side (CE = call, PE = put) of one strike; diff = curr - prev:`,
       JSON.stringify(changes)
     )
   } else if (noComparison) {
@@ -160,7 +173,7 @@ export async function buildOptionChainContext({ symbol, expiryDate, asOf, compar
     } catch (err) {
       const status = err.details?.status_code
       if (status === 401 || status === 403) throw new ChatError(401, 'The saved Groww access token has expired - paste a new one in the Greek Analysis tab')
-      if (status === 400 || status === 404) throw new ChatError(400, `Groww has no option chain for ${symbol} with expiry ${expiryDate}`)
+      if (status === 400 || status === 404) throw new ChatError(400, `Groww has no option chain for ${symbol} with expiry ${expiryDate} - that is probably not a listed expiry for ${symbol}; pick another expiry date`)
       throw new ChatError(502, `Could not fetch the option chain for ${symbol}: ${err.details?.message ?? err.message}`)
     }
     expiry = expiryDate
