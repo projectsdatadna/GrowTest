@@ -10,7 +10,7 @@ import { getQuestionBank, getUnderlyingSymbols, getOptionChainSymbols, getOption
 import Spinner from '../Spinner'
 import { PickerShell, Field, fieldClass, LoadState, QuestionList } from './pickerParts'
 import SymbolSelect from './SymbolSelect'
-import { findReports, groupQuestions, joinGroup, optionChainProblem, pickedContext, dateLabel, COMPARE_OPTIONS, NO_COMPARISON, OPTION_CHAIN_TOPIC, WORD_LIMIT_RANGE } from './questionBank'
+import { findReports, groupQuestions, joinGroup, wordLimitProblem, pickedContext, dateLabel, COMPARE_OPTIONS, NO_COMPARISON, OPTION_CHAIN_TOPIC, WORD_LIMIT_RANGE } from './questionBank'
 
 /** current = the context already on the chat ({ optionChain, wordLimit }), used to pre-fill the fields. */
 export default function OptionChainPicker({ current, onPick, onClose }) {
@@ -75,10 +75,10 @@ export default function OptionChainPicker({ current, onPick, onClose }) {
     setProblem('')
   }
 
-  // One question, or a whole group as one bulleted message (the same data and word-limit checks apply).
+  // One question, or a whole group as one bulleted message (only the word limit is checked; symbol, expiry and date are optional).
   const pickText = (text) => {
     const fields = { source, symbol, expiryDate, date, time, compareWith, wordLimit }
-    const why = optionChainProblem(fields)
+    const why = wordLimitProblem(wordLimit)
     if (why) return setProblem(why)
     onPick(text, pickedContext({ topic: OPTION_CHAIN_TOPIC, ...fields }), [])
     onClose()

@@ -1,7 +1,7 @@
 /**
  * The Report popup (every topic except Option Chain): Topic -> Exact NSE report name -> the FILES (upload new ones, and / or
- * pick ones already stored - any number, any size) -> an optional word limit -> Questions to analyse. A question can only be
- * picked once a file is ready. Picking copies the question into the message box (it is never sent) and attaches the files
+ * pick ones already stored - any number, any size) -> an optional word limit -> Questions to analyse. Topic, report and files are all
+ * optional: any question can be picked at any time. Picking copies the question into the message box (it is never sent) and attaches the files
  * to the next message.
  */
 
@@ -10,7 +10,7 @@ import { getQuestionBank, listFiles, uploadFile, updateFile, errorText, UPLOAD_E
 import Spinner from '../Spinner'
 import { PickerShell, Field, fieldClass, LoadState, QuestionList } from './pickerParts'
 import SearchSelect from './SearchSelect'
-import { findReports, findQuestions, filterQuestions, reportTopics, filesForReport, reportQuestionProblem, pickedContext, WORD_LIMIT_RANGE } from './questionBank'
+import { findReports, questionsFor, filterQuestions, reportTopics, filesForReport, wordLimitProblem, pickedContext, WORD_LIMIT_RANGE } from './questionBank'
 
 const extensionOf = (name) => (/\.([A-Za-z0-9]+)$/.exec(name)?.[1] || '').toLowerCase()
 const formatSize = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
@@ -52,7 +52,7 @@ export default function ReportPicker({ onPick, onClose }) {
 
   const topicList = useMemo(() => reportTopics(topics), [topics])
   const reports = useMemo(() => findReports(topicList, topic), [topicList, topic])
-  const questions = useMemo(() => findQuestions(topicList, topic, report), [topicList, topic, report])
+  const questions = useMemo(() => questionsFor(topicList, topic, report), [topicList, topic, report])
   const shown = useMemo(() => filterQuestions(questions, search), [questions, search])
   const { matching, others } = useMemo(() => filesForReport(stored, report), [stored, report])
 
@@ -101,7 +101,7 @@ export default function ReportPicker({ onPick, onClose }) {
   }
 
   const pick = (question) => {
-    const why = reportQuestionProblem({ files, wordLimit })
+    const why = wordLimitProblem(wordLimit)
     if (why) return setProblem(why)
     const ready = files.filter((f) => f.status === 'ready').map(({ id, title, fileName, reportDate: date, sizeBytes }) => ({ id, title, fileName, reportDate: date, sizeBytes }))
     onPick(question.text, pickedContext({ topic, wordLimit }), ready)
@@ -110,7 +110,7 @@ export default function ReportPicker({ onPick, onClose }) {
 
   const canUpload = Boolean(report)
   return (
-    <PickerShell title="Report questions" description="Pick a topic and an NSE report, add the file, then a question. The question is copied into the message box and the file is attached — edit, then send." onClose={onClose}>
+    <PickerShell title="Report questions" description="Optionally pick a topic and an NSE report and add files, or just pick any question. The question is copied into the message box and the file is attached — edit, then send." onClose={onClose}>
       <LoadState topics={topics} loadError={loadError} onRetry={load} />
       {topics && (
         <>
@@ -181,13 +181,13 @@ export default function ReportPicker({ onPick, onClose }) {
             </div>
           )}
 
-          {report && questions.length > 1 && (
+          {questions.length > 1 && (
             <Field label="Search questions" hint={search.trim() ? `${shown.length} of ${questions.length} questions` : undefined}>
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Type to filter the questions" className={fieldClass} aria-label="Search questions" />
             </Field>
           )}
-          <QuestionList questions={report ? shown : null} onPick={pick} emptyText={topic ? 'Select a report to see its questions.' : 'Select a topic and a report to see the questions.'} problem={problem} />
-          {report && questions.length > 0 && shown.length === 0 && <p className="text-sm text-on-surface-variant">No questions match “{search.trim()}”.</p>}
+          <QuestionList questions={shown} onPick={pick} emptyText="No questions available." problem={problem} />
+          {questions.length > 0 && shown.length === 0 && <p className="text-sm text-on-surface-variant">No questions match “{search.trim()}”.</p>}
         </>
       )}
     </PickerShell>

@@ -5,6 +5,12 @@ export const OPTION_CHAIN_TOPIC = 'Option Chain'
 export const WORD_LIMIT_RANGE = [20, 1000] // same range the server accepts
 
 export const findReports = (topics, topic) => topics?.find((t) => t.topic === topic)?.reports ?? []
+/** The questions to list: one report's, else every report of the topic, else every question of every topic. */
+export const questionsFor = (topics, topic, report) => {
+  if (report) return findQuestions(topics, topic, report)
+  const list = topic ? topics?.filter((t) => t.topic === topic) : topics
+  return (list ?? []).flatMap((t) => t.reports ?? []).flatMap((r) => r.questions ?? [])
+}
 export const findQuestions = (topics, topic, report) => findReports(topics, topic).find((r) => r.report === report)?.questions ?? []
 
 /**
@@ -108,24 +114,6 @@ export function wordLimitProblem(wordLimit) {
   if (wordLimit === '' || wordLimit == null) return ''
   const n = Number(wordLimit)
   return Number.isInteger(n) && n >= WORD_LIMIT_RANGE[0] && n <= WORD_LIMIT_RANGE[1] ? '' : `Word limit must be a whole number from ${WORD_LIMIT_RANGE[0]} to ${WORD_LIMIT_RANGE[1]}`
-}
-
-/** Why an Option Chain question cannot be picked yet (or '' when it can). */
-export function optionChainProblem({ source, symbol, expiryDate, date, time, wordLimit }) {
-  if (!(symbol || '').trim()) return 'Pick a symbol first'
-  if (source === 'saved') {
-    if (!DATE.test(date || '')) return 'Pick a snapshot date first'
-    if (!TIME.test(time || '')) return 'Pick a snapshot time first'
-  } else if (!DATE.test(expiryDate || '')) return 'Pick an expiry date first'
-  return wordLimitProblem(wordLimit)
-}
-
-/** Why a report question cannot be picked yet: it needs at least one finished file (`files`: the popup's selected files). */
-export function reportQuestionProblem({ files, wordLimit }) {
-  const list = files ?? []
-  if (list.some((f) => f.status === 'uploading')) return 'Wait for the uploads to finish'
-  if (!list.some((f) => f.status === 'ready')) return 'Upload a file or pick a stored one first'
-  return wordLimitProblem(wordLimit)
 }
 
 /**
